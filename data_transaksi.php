@@ -1,0 +1,969 @@
+<?php
+session_start();
+require_once __DIR__ . '/config/db.php';
+
+if (!isset($_SESSION['user'])) {
+    header('Location: index.php');
+    exit;
+}
+
+$currentUser = $_SESSION['user'];
+$idUser = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
+$namaUser = htmlspecialchars((string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna'), ENT_QUOTES, 'UTF-8');
+$roleUser = htmlspecialchars((string) ($currentUser['role'] ?? 'Role'), ENT_QUOTES, 'UTF-8');
+
+// Endpoint AJAX tambah pelanggan cepat dari dropdown POS
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_pelanggan_ajax') {
+    header('Content-Type: application/json; charset=utf-8');
+
+    $namaBaru = trim((string) ($_POST['nama_pelanggan'] ?? ''));
+    $noHpBaru = trim((string) ($_POST['no_hp'] ?? ''));
+    $alamatBaru = trim((string) ($_POST['alamat'] ?? ''));
+
+    if ($namaBaru === '' || $noHpBaru === '' || $alamatBaru === '') {
+        http_response_code(400);
+        echo json_encode(['ok' => false, 'message' => 'Nama pelanggan, no. HP, dan alamat wajib diisi.']);
+        exit;
+    }
+
+    try {
+        $stmt = $pdo->prepare(
+            'INSERT INTO `pelanggan` (nama_pelanggan, no_hp, alamat)
+             VALUES (:nama, :hp, :alamat)'
+        );
+        $stmt->execute([
+            'nama'   => $namaBaru,
+            'hp'     => $noHpBaru,
+            'alamat' => $alamatBaru,
+        ]);
+        $newId = (int) $pdo->lastInsertId();
+
+        echo json_encode([
+            'ok' => true,
+            'pelanggan' => [
+                'id_pelanggan'   => $newId,
+                'nama_pelanggan' => $namaBaru,
+                'no_hp'          => $noHpBaru,
+                'alamat'         => $alamatBaru,
+            ],
+        ]);
+    } catch (Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['ok' => false, 'message' => 'Gagal menambah pelanggan: ' . $e->getMessage()]);
+    }
+    exit;
+}
+
+// Ambil daftar pelanggan
+$pelangganList = $pdo->query(
+    'SELECT id_pelanggan, nama_pelanggan, no_hp, alamat FROM `pelanggan` ORDER BY nama_pelanggan ASC'
+)->fetchAll();
+
+// Ambil daftar produk
+$produkList = $pdo->query(
+    'SELECT id_produk, nama_produk, harga, stok FROM `produk` ORDER BY id_produk ASC'
+)->fetchAll();
+
+$errorMsg = '';
+$successMsg = '';
+$receiptData = null;
+$autoPrintReceipt = false;
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'bayar') {
+  $idPelanggan = !empty($_POST['id_pelanggan']) ? (int) $_POST['id_pelanggan'] : null;
+    $metode = strtoupper(trim((string) ($_POST['metode_pembayaran'] ?? 'TUNAI')));
+    $metode = in_array($metode, ['TUNAI', 'TRANSFER'], true) ? $metode : 'TUNAI';
+
+    $uangBayarRaw = str_replace(['.', ','], ['', '.'], (string) ($_POST['uang_bayar'] ?? '0'));
+    $uangBayar = is_numeric($uangBayarRaw) ? (float) $uangBayarRaw : 0.0;
+    $bankTujuan = trim((string) ($_POST['bank_tujuan'] ?? ''));
+    $noRef = trim((string) ($_POST['no_ref'] ?? ''));
+    $cetakStruk = !empty($_POST['cetak_struk']);
+
+    $cartJson = (string) ($_POST['cart_json'] ?? '[]');
+    $cartItems = json_decode($cartJson, true);
+
+    if (!is_array($cartItems) || empty($cartItems)) {
+        $errorMsg = 'Daftar belanja masih kosong.';
+    } else {
+        $mergedQty = [];
+        foreach ($cartItems as $item) {
+            $pid = (int) ($item['id_produk'] ?? 0);
+            $qty = (int) ($item['qty'] ?? 0);
+            if ($pid > 0 && $qty > 0) {
+                $mergedQty[$pid] = ($mergedQty[$pid] ?? 0) + $qty;
+            }
+        }
+
+        if (empty($mergedQty)) {
+            $errorMsg = 'Item belanja tidak valid.';
+        } else {
+            try {
+                $pdo->beginTransaction();
+
+                $totalHarga = 0.0;
+                $validatedItems = [];
+
+                $cekProduk = $pdo->prepare(
+                    'SELECT id_produk, nama_produk, harga, stok FROM `produk` WHERE id_produk = :id FOR UPDATE'
+                );
+
+                foreach ($mergedQty as $pid => $qty) {
+                    $cekProduk->execute(['id' => $pid]);
+                    $prod = $cekProduk->fetch();
+
+                    if (!$prod) {
+                        throw new RuntimeException('Produk tidak ditemukan.');
+                    }
+                    if ((int) $prod['stok'] < $qty) {
+                        throw new RuntimeException(
+                            'Stok "' . $prod['nama_produk'] . '" tidak mencukupi (sisa ' . (int) $prod['stok'] . ').'
+                        );
+                    }
+
+                    $harga = (float) $prod['harga'];
+                    $subtotal = $harga * $qty;
+                    $totalHarga += $subtotal;
+
+                    $validatedItems[] = [
+                        'id_produk'   => (int) $prod['id_produk'],
+                        'nama_produk' => (string) $prod['nama_produk'],
+                        'qty'         => $qty,
+                        'harga'       => $harga,
+                        'subtotal'    => $subtotal,
+                    ];
+                }
+
+                if ($metode === 'TUNAI') {
+                    if ($uangBayar < $totalHarga) {
+                        throw new RuntimeException('Uang tunai kurang dari total belanja.');
+                    }
+                    $kembalian = $uangBayar - $totalHarga;
+                    $bankFinal = null;
+                    $refFinal = null;
+                } else {
+                    if ($bankTujuan === '') {
+                        throw new RuntimeException('Pilih bank/e-wallet tujuan untuk pembayaran transfer.');
+                    }
+                    $uangBayar = $totalHarga;
+                    $kembalian = 0.0;
+                    $bankFinal = $bankTujuan;
+                    $refFinal = $noRef !== '' ? $noRef : null;
+                }
+
+                // Cek nama pelanggan untuk struk
+                $namaPelangganStruk = 'Pelanggan Umum';
+                if ($idPelanggan !== null) {
+                    $stmtPlg = $pdo->prepare('SELECT nama_pelanggan FROM `pelanggan` WHERE id_pelanggan = :id');
+                    $stmtPlg->execute(['id' => $idPelanggan]);
+                    $plgRow = $stmtPlg->fetch();
+                    if ($plgRow) {
+                        $namaPelangganStruk = (string) $plgRow['nama_pelanggan'];
+                    }
+                }
+
+                $insertTrx = $pdo->prepare(
+                    'INSERT INTO `transaksi`
+                        (id_user, id_pelanggan, tanggal, total, metode_pembayaran, uang_bayar, kembalian, bank_tujuan, no_ref)
+                     VALUES
+                        (:id_user, :id_pelanggan, NOW(), :total, :metode, :uang_bayar, :kembalian, :bank_tujuan, :no_ref)'
+                );
+                $insertTrx->execute([
+                    'id_user'      => $idUser ?: null,
+                    'id_pelanggan' => $idPelanggan,
+                    'total'        => $totalHarga,
+                    'metode'       => $metode,
+                    'uang_bayar'   => $uangBayar,
+                    'kembalian'    => $kembalian,
+                    'bank_tujuan'  => $bankFinal,
+                    'no_ref'       => $refFinal,
+                ]);
+                $idTransaksi = (int) $pdo->lastInsertId();
+
+                $insertDetail = $pdo->prepare(
+                    'INSERT INTO `detail_transaksi` (id_transaksi, id_produk, jumlah, harga, subtotal)
+                     VALUES (:id_transaksi, :id_produk, :jumlah, :harga, :subtotal)'
+                );
+                $updateStok = $pdo->prepare(
+                    'UPDATE `produk` SET stok = stok - :qty WHERE id_produk = :id_produk'
+                );
+
+                foreach ($validatedItems as $row) {
+                    $insertDetail->execute([
+                        'id_transaksi' => $idTransaksi,
+                        'id_produk'    => $row['id_produk'],
+                        'jumlah'       => $row['qty'],
+                        'harga'        => $row['harga'],
+                        'subtotal'     => $row['subtotal'],
+                    ]);
+                    $updateStok->execute([
+                        'qty'       => $row['qty'],
+                        'id_produk' => $row['id_produk'],
+                    ]);
+                }
+
+                $pdo->commit();
+
+                $successMsg = 'Transaksi #' . $idTransaksi . ' (' . $metode . ') berhasil disimpan.';
+                $autoPrintReceipt = $cetakStruk;
+                $receiptData = [
+                    'id_transaksi' => $idTransaksi,
+                    'tanggal'      => date('d/m/Y H:i'),
+                    'kasir'        => (string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Kasir'),
+                    'pelanggan'    => $namaPelangganStruk,
+                    'metode'       => $metode,
+                    'bank_tujuan'  => $bankFinal ?? '-',
+                    'no_ref'       => $refFinal ?? '-',
+                    'total'        => $totalHarga,
+                    'bayar'        => $uangBayar,
+                    'kembalian'    => $kembalian,
+                    'items'        => $validatedItems,
+                ];
+
+                // Refresh stok produk di tampilan
+                $produkList = $pdo->query(
+                    'SELECT id_produk, nama_produk, harga, stok FROM `produk` ORDER BY id_produk ASC'
+                )->fetchAll();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                $errorMsg = $e->getMessage();
+            }
+        }
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Data Transaksi - Adris Water</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Inter', sans-serif; }
+    body { background: #fff; color: #111; min-height: 100vh; display: flex; }
+
+    /* SIDEBAR */
+    .sidebar {
+      width: 245px; min-height: 100vh;
+      background: linear-gradient(180deg, #f7faff 0%, #c8dcff 55%, #84afff 100%);
+      padding: 28px 0 28px 20px; display: flex; flex-direction: column; flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; padding-right: 16px; margin-bottom: 42px; }
+    .brand img { width: 44px; height: 44px; object-fit: contain; }
+    .brand span { font-size: 16px; font-weight: 800; color: #000; letter-spacing: 0.4px; }
+    .menu-label { font-size: 12px; font-weight: 500; color: #5b6b82; margin: 0 0 12px 12px; }
+    .nav-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+    .nav-item a {
+      display: flex; align-items: center; gap: 14px; padding: 12px 16px; text-decoration: none;
+      color: #4f5e75; font-size: 14px; font-weight: 500; border-radius: 10px 0 0 10px;
+      transition: background-color 0.2s, color 0.2s;
+    }
+    .nav-item a:hover { background-color: rgba(255, 255, 255, 0.5); color: #000; }
+    .nav-item.active a { background: #fff; color: #000; font-weight: 700; }
+    .nav-item svg { width: 22px; height: 22px; flex-shrink: 0; }
+    .sidebar-bottom { margin-top: auto; padding-top: 32px; }
+
+    /* MAIN */
+    .main-content { flex: 1; padding: 28px 36px 36px; min-width: 0; }
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; }
+    .header h1 { font-size: 32px; font-weight: 800; color: #000; }
+    .user-profile { display: flex; align-items: center; gap: 12px; }
+    .avatar { width: 42px; height: 42px; background: #d9d9d9; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #000; }
+    .user-info { display: flex; flex-direction: column; gap: 3px; }
+    .user-info .name { font-size: 13px; font-weight: 500; }
+    .user-info .role-badge { background: #000; color: #fff; font-size: 10px; padding: 2px 24px; border-radius: 12px; text-transform: capitalize; }
+
+    .top-actions { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+    .btn-primary-dark { background: #000; color: #fff; border: none; border-radius: 8px; padding: 10px 22px; font-size: 13.5px; font-weight: 500; cursor: pointer; }
+    .btn-outline-light { background: #fff; color: #111; border: 1px solid #334155; border-radius: 10px; padding: 9px 18px; font-size: 13.5px; text-decoration: none; display: inline-flex; align-items: center; }
+
+    .alert { padding: 11px 14px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .alert-ok { background: #ecfdf5; border: 1px solid #86efac; color: #166534; }
+    .alert-err { background: #fef2f2; border: 1px solid #fca5a5; color: #b91c1c; }
+
+    /* POS */
+    .pos-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; }
+    .panel-produk { border: 2px solid #2b82ff; border-radius: 16px; background: #edf4ff; padding: 22px; }
+    .panel-belanja { border-radius: 16px; background: #eef3fb; padding: 22px; min-height: 540px; display: flex; flex-direction: column; }
+    .panel-title { font-size: 20px; font-weight: 700; color: #000; margin-bottom: 16px; }
+    .belanja-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .btn-clear-all { background: none; border: none; color: #ff2a2a; font-size: 14px; font-weight: 500; cursor: pointer; }
+
+    .search-wrap { position: relative; margin-bottom: 16px; }
+    .search-wrap svg { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: #334155; pointer-events: none; }
+    .search-wrap input { width: 100%; padding: 10px 14px 10px 40px; background: #fff; border: 1px solid #334155; border-radius: 10px; font-size: 13.5px; outline: none; }
+
+    .product-list { display: flex; flex-direction: column; gap: 12px; max-height: 430px; overflow-y: auto; padding-right: 4px; }
+    .product-item { background: #fff; border: 1px solid #334155; border-radius: 10px; padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .product-item.selected { background: #8ab4f8; border-color: #111; }
+    .product-info { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: 1; min-width: 0; }
+    .product-name { font-size: 14.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .product-meta { font-size: 12px; color: #475569; }
+    .product-price { font-size: 14.5px; font-weight: 600; white-space: nowrap; }
+    .btn-plus { width: 34px; height: 34px; border-radius: 8px; background: #000; color: #fff; border: none; font-size: 22px; cursor: pointer; flex-shrink: 0; }
+
+    .cart-list { display: flex; flex-direction: column; gap: 12px; max-height: 300px; overflow-y: auto; margin-bottom: 16px; }
+    .cart-item { background: #fff; border: 1px solid #334155; border-radius: 10px; padding: 10px 14px 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .cart-name { font-size: 14.5px; font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cart-qty { width: 48px; padding: 5px 6px; text-align: center; border: 1px solid #334155; border-radius: 6px; font-size: 14px; background: #fff; }
+    .cart-subtotal { font-size: 14.5px; font-weight: 500; min-width: 84px; text-align: right; white-space: nowrap; }
+    .btn-remove { width: 30px; height: 30px; border-radius: 50%; border: none; background: #ff4d4d; color: #fff; font-size: 16px; font-weight: 700; cursor: pointer; flex-shrink: 0; }
+
+    .cart-footer { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
+    .pelanggan-row { display: flex; gap: 8px; }
+    .pelanggan-select { flex: 1; padding: 9px 12px; border-radius: 10px; border: 1px solid #334155; background: #fff; font-size: 13px; }
+    .btn-add-plg { padding: 9px 14px; border-radius: 10px; border: 1px solid #111; background: #fff; color: #111; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .btn-add-plg:hover { background: #dbeafe; }
+
+    .total-box { background: #fff; border: 1px solid #334155; border-radius: 10px; padding: 12px 18px; display: flex; justify-content: space-between; align-items: center; font-size: 18px; font-weight: 800; }
+    .btn-bayar { width: 100%; padding: 13px; border: none; border-radius: 10px; background: #8ab4f8; color: #000; font-size: 18px; font-weight: 700; cursor: pointer; box-shadow: 0 3px 6px rgba(0,0,0,0.14); }
+    .btn-bayar:hover { background: #74a6f7; }
+    .empty-cart { text-align: center; color: #475569; font-size: 13.5px; padding: 36px 12px; }
+
+    /* MODAL */
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,0.45); backdrop-filter: blur(2px); display: none; align-items: center; justify-content: center; padding: 20px; z-index: 999; }
+    .modal-backdrop.is-open { display: flex; }
+    .modal-card { width: 100%; max-width: 480px; background: #edf2fb; border: 1px solid #cbd5e1; border-radius: 18px; padding: 24px 26px; box-shadow: 0 20px 45px rgba(15,23,42,0.25); }
+    .modal-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    .modal-header h2 { font-size: 20px; font-weight: 800; color: #000; }
+    .modal-close { background: #fff; border: 1px solid #cbd5e1; width: 34px; height: 34px; border-radius: 10px; font-size: 20px; cursor: pointer; }
+    .form-group { margin-bottom: 12px; }
+    .form-group label { display: block; font-size: 13px; font-weight: 700; margin-bottom: 5px; }
+    .form-group input, .form-group select, .form-group textarea { width: 100%; background: #fff; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; font-size: 13.5px; outline: none; }
+
+    .method-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+    .method-btn { padding: 10px; border-radius: 10px; border: 1px solid #334155; background: #fff; font-weight: 700; cursor: pointer; }
+    .method-btn.active { background: #000; color: #fff; border-color: #000; }
+
+    .quick-money { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .quick-money button { padding: 6px 10px; border-radius: 8px; border: 1px solid #334155; background: #fff; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .quick-money button:hover { background: #dbeafe; }
+
+    .summary-row { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 6px; }
+    .summary-row.strong { font-size: 16px; font-weight: 800; padding-top: 6px; border-top: 1px dashed #94a3b8; }
+    .check-row { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; margin: 12px 0 16px; cursor: pointer; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+    .btn-cancel { background: #fff; border: 1px solid #334155; border-radius: 10px; padding: 10px 16px; font-weight: 600; cursor: pointer; }
+    .btn-submit { background: #000; color: #fff; border: none; border-radius: 10px; padding: 10px 20px; font-weight: 700; cursor: pointer; }
+
+    /* STRUK CETAK (THERMAL 58mm) */
+    .receipt-box {
+      width: 58mm;
+      max-width: 100%;
+      margin: 0 auto;
+      background: #fff;
+      border: 1px dashed #334155;
+      border-radius: 8px;
+      padding: 10px;
+      font-family: 'Courier New', monospace;
+      font-size: 11px;
+      line-height: 1.4;
+    }
+    .receipt-title { text-align: center; font-weight: 800; font-size: 13px; margin-bottom: 2px; }
+    .receipt-sub { text-align: center; color: #475569; font-size: 10px; margin-bottom: 8px; }
+    .receipt-divider { border-top: 1px dashed #334155; margin: 6px 0; }
+    .receipt-table { width: 100%; border-collapse: collapse; margin: 6px 0; }
+    .receipt-table td { padding: 2px 0; vertical-align: top; font-size: 10.5px; }
+    .receipt-table td:last-child { text-align: right; white-space: nowrap; }
+    .receipt-box .summary-row { font-size: 10.5px; margin-bottom: 3px; font-family: 'Courier New', monospace; }
+    .receipt-box .summary-row.strong { font-size: 11.5px; padding-top: 4px; }
+
+    @page {
+      size: 58mm auto;
+      margin: 3mm;
+    }
+
+    @media print {
+      html, body {
+        width: 58mm;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #fff !important;
+      }
+      body * { visibility: hidden; }
+      #modalStruk, #modalStruk * { visibility: visible; }
+      #modalStruk {
+        position: fixed;
+        inset: 0;
+        background: #fff !important;
+        display: block !important;
+        padding: 0 !important;
+      }
+      .modal-card {
+        box-shadow: none !important;
+        border: none !important;
+        border-radius: 0 !important;
+        width: 58mm !important;
+        max-width: 58mm !important;
+        background: #fff !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      .receipt-box {
+        width: 100% !important;
+        border: none !important;
+        border-radius: 0 !important;
+        padding: 0 !important;
+      }
+      .no-print { display: none !important; }
+    }
+
+    @media (max-width: 1024px) { .pos-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 768px) { body { flex-direction: column; } .sidebar { width: 100%; min-height: auto; padding: 16px; } .nav-item a { border-radius: 8px; } .main-content { padding: 20px; } }
+  </style>
+</head>
+<body>
+
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="img/Logo Adris Water saja.png" alt="Adris Water">
+      <span>ADRIS WATER</span>
+    </div>
+    <div class="menu-label">Menu</div>
+    <ul class="nav-list">
+      <li class="nav-item">
+        <a href="dashboard.php">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <rect x="3" y="3" width="8" height="8" rx="2"/>
+            <rect x="13" y="3" width="8" height="8" rx="2"/>
+            <rect x="3" y="13" width="8" height="8" rx="2"/>
+            <rect x="13" y="13" width="8" height="8" rx="2"/>
+          </svg>
+          Dashboard
+        </a>
+      </li>
+      <li class="nav-item">
+        <a href="data_user.php">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v3h20v-3c0-3.33-6.67-5-10-5z"/>
+          </svg>
+          Data User
+        </a>
+      </li>
+      <li class="nav-item">
+        <a href="data_pelanggan.php">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>
+          </svg>
+          Data Pelanggan
+        </a>
+      </li>
+      <li class="nav-item">
+        <a href="data_produk.php">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2L4 6.5v11L12 22l8-4.5v-11L12 2zm0 2.3L17.6 7.5 12 10.7 6.4 7.5 12 4.3zM6 9.3l5 2.8v6.2l-5-2.8V9.3zm12 6.2l-5 2.8v-6.2l5-2.8v6.2z"/>
+          </svg>
+          Data Produk
+        </a>
+      </li>
+      <li class="nav-item active">
+        <a href="data_transaksi.php">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/>
+          </svg>
+          Data Transaksi
+        </a>
+      </li>
+      <li class="nav-item">
+        <a href="laporan.php">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M3 13h2v8H3v-8zm4-4h2v12H7V9zm4-4h2v16h-2V5zm5.5 7A4.5 4.5 0 1 0 21 16.5H16.5V12zm1.5-1.5V15h4.5a4.5 4.5 0 0 0-4.5-4.5z"/>
+          </svg>
+          Laporan
+        </a>
+      </li>
+    </ul>
+    <div class="sidebar-bottom">
+      <div class="menu-label">General</div>
+      <ul class="nav-list">
+        <li class="nav-item">
+          <a href="settings.php">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.02 7.02 0 0 0-1.63-.94l-.36-2.54A.49.49 0 0 0 13.9 2h-3.84a.49.49 0 0 0-.49.41l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.68 8.47a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.8 14.15a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.25.41.49.41h3.84c.24 0 .44-.17.49-.41l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.01-1.58zM12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5z"/>
+            </svg>
+            Settings
+          </a>
+        </li>
+        <li class="nav-item">
+          <a href="logout.php">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/>
+            </svg>
+            Logout
+          </a>
+        </li>
+      </ul>
+    </div>
+  </aside>
+
+  <main class="main-content">
+    <header class="header">
+      <h1>Data Transaksi</h1>
+      <div class="user-profile">
+        <div class="avatar" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/>
+          </svg>
+        </div>
+        <div class="user-info">
+          <span class="name"><?= $namaUser ?></span>
+          <span class="role-badge"><?= $roleUser ?></span>
+        </div>
+      </div>
+    </header>
+
+    <?php if ($successMsg !== ''): ?>
+      <div class="alert alert-ok">
+        <span><?= htmlspecialchars($successMsg, ENT_QUOTES, 'UTF-8') ?></span>
+        <?php if ($receiptData !== null): ?>
+          <button type="button" class="btn-submit" onclick="openModalById('modalStruk')">Lihat / Cetak Struk</button>
+        <?php endif; ?>
+      </div>
+    <?php endif; ?>
+    <?php if ($errorMsg !== ''): ?>
+      <div class="alert alert-err"><?= htmlspecialchars($errorMsg, ENT_QUOTES, 'UTF-8') ?></div>
+    <?php endif; ?>
+
+    <div class="top-actions">
+      <button type="button" class="btn-primary-dark" id="btnTransaksiBaru">+ Transaksi Baru</button>
+      <a href="detail_transaksi.php" class="btn-outline-light">Lihat Detail Transaksi</a>
+    </div>
+
+    <div class="pos-grid">
+      <section class="panel-produk">
+        <h2 class="panel-title">Pilih Produk</h2>
+        <div class="search-wrap">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input type="search" id="searchProduk" placeholder="Cari produk..." aria-label="Cari produk">
+        </div>
+        <div class="product-list" id="productList">
+          <?php if (empty($produkList)): ?>
+            <div class="empty-cart">Belum ada produk di database.</div>
+          <?php else: ?>
+            <?php foreach ($produkList as $prod): ?>
+              <?php
+                $pid = (int) $prod['id_produk'];
+                $pname = htmlspecialchars((string) $prod['nama_produk'], ENT_QUOTES, 'UTF-8');
+                $price = (float) $prod['harga'];
+                $stock = (int) $prod['stok'];
+              ?>
+              <div class="product-item" data-id="<?= $pid ?>" data-name="<?= $pname ?>" data-price="<?= $price ?>" data-stock="<?= $stock ?>">
+                <div class="product-info">
+                  <div>
+                    <div class="product-name"><?= $pname ?></div>
+                    <div class="product-meta">Stok: <?= $stock ?></div>
+                  </div>
+                  <span class="product-price">Rp <?= number_format($price, 0, ',', '.') ?></span>
+                </div>
+                <button type="button" class="btn-plus" title="Tambah ke daftar belanja">+</button>
+              </div>
+            <?php endforeach; ?>
+          <?php endif; ?>
+        </div>
+      </section>
+
+      <form class="panel-belanja" method="POST" action="data_transaksi.php" id="checkoutForm">
+        <input type="hidden" name="action" value="bayar">
+        <input type="hidden" name="cart_json" id="cartJsonInput" value="[]">
+        <input type="hidden" name="metode_pembayaran" id="metodeInput" value="TUNAI">
+        <input type="hidden" name="uang_bayar" id="uangBayarInput" value="0">
+        <input type="hidden" name="bank_tujuan" id="bankTujuanInput" value="">
+        <input type="hidden" name="no_ref" id="noRefInput" value="">
+        <input type="hidden" name="cetak_struk" id="cetakStrukInput" value="0">
+
+        <div class="belanja-header">
+          <h2 class="panel-title" style="margin-bottom: 0;">Daftar Belanja</h2>
+          <button type="button" class="btn-clear-all" id="btnHapusSemua">Hapus Semua</button>
+        </div>
+
+        <div class="cart-list" id="cartList">
+          <div class="empty-cart">Klik tombol + pada produk untuk menambahkan.</div>
+        </div>
+
+        <div class="cart-footer">
+          <div class="pelanggan-row">
+            <select name="id_pelanggan" id="pelangganSelect" class="pelanggan-select" aria-label="Pilih pelanggan">
+              <option value="">Pelanggan Umum (Tanpa Terdaftar)</option>
+              <?php foreach ($pelangganList as $plg): ?>
+                <option value="<?= (int) $plg['id_pelanggan'] ?>">
+                  <?= htmlspecialchars((string) $plg['nama_pelanggan'], ENT_QUOTES, 'UTF-8') ?>
+                </option>
+              <?php endforeach; ?>
+            </select>
+            <button type="button" class="btn-add-plg" id="btnBukaModalPelanggan">+ Pelanggan</button>
+          </div>
+
+          <div class="total-box">
+            <span>Total</span>
+            <span id="totalText">Rp 0</span>
+          </div>
+
+          <button type="button" class="btn-bayar" id="btnBukaBayar">Bayar</button>
+        </div>
+      </form>
+    </div>
+  </main>
+
+  <!-- MODAL TAMBAH PELANGGAN CEPAT -->
+  <div class="modal-backdrop" id="modalTambahPelanggan" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Tambah Pelanggan</h2>
+        <button type="button" class="modal-close" data-close-modal="modalTambahPelanggan">&times;</button>
+      </div>
+      <div id="plgModalErr" class="alert alert-err" style="display:none;"></div>
+      <form id="formTambahPelanggan">
+        <div class="form-group">
+          <label for="plg_nama">Nama Pelanggan</label>
+          <input type="text" id="plg_nama" name="nama_pelanggan" required placeholder="Contoh: Siti Aminah">
+        </div>
+        <div class="form-group">
+          <label for="plg_hp">No. HP</label>
+          <input type="text" id="plg_hp" name="no_hp" required placeholder="Contoh: 081234567890">
+        </div>
+        <div class="form-group">
+          <label for="plg_alamat">Alamat</label>
+          <textarea id="plg_alamat" name="alamat" rows="3" required placeholder="Alamat pelanggan"></textarea>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-cancel" data-close-modal="modalTambahPelanggan">Batal</button>
+          <button type="submit" class="btn-submit">Simpan & Pilih</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL PEMBAYARAN (TUNAI / TRANSFER + OPSI CETAK STRUK) -->
+  <div class="modal-backdrop" id="modalBayar" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Pembayaran</h2>
+        <button type="button" class="modal-close" data-close-modal="modalBayar">&times;</button>
+      </div>
+
+      <div class="summary-row strong">
+        <span>Total Tagihan</span>
+        <span id="modalTotalText">Rp 0</span>
+      </div>
+
+      <div class="method-tabs" style="margin-top:12px;">
+        <button type="button" class="method-btn active" data-method="TUNAI">Tunai (Cash)</button>
+        <button type="button" class="method-btn" data-method="TRANSFER">Transfer</button>
+      </div>
+
+      <div id="panelTunai">
+        <div class="form-group">
+          <label for="inputUangBayar">Uang Diterima (Rp)</label>
+          <input type="number" id="inputUangBayar" min="0" step="500" placeholder="0">
+          <div class="quick-money">
+            <button type="button" data-quick="PAS">Uang Pas</button>
+            <button type="button" data-quick="10000">10 rb</button>
+            <button type="button" data-quick="20000">20 rb</button>
+            <button type="button" data-quick="50000">50 rb</button>
+            <button type="button" data-quick="100000">100 rb</button>
+          </div>
+        </div>
+        <div class="summary-row strong">
+          <span>Kembalian</span>
+          <span id="kembalianText">Rp 0</span>
+        </div>
+      </div>
+
+      <div id="panelTransfer" style="display:none;">
+        <div class="form-group">
+          <label for="selectBank">Bank / E-Wallet Tujuan</label>
+          <select id="selectBank">
+            <option value="">-- Pilih Tujuan Transfer --</option>
+            <option value="BCA">BCA</option>
+            <option value="BRI">BRI</option>
+            <option value="Mandiri">Mandiri</option>
+            <option value="QRIS / DANA">QRIS / DANA</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="inputNoRef">No. Referensi / Catatan (Opsional)</label>
+          <input type="text" id="inputNoRef" placeholder="Contoh: TRF-8821">
+        </div>
+      </div>
+
+      <label class="check-row">
+        <input type="checkbox" id="checkCetakStruk">
+        <span>Cetak struk setelah transaksi berhasil (opsional)</span>
+      </label>
+
+      <div class="modal-actions">
+        <button type="button" class="btn-cancel" data-close-modal="modalBayar">Batal</button>
+        <button type="button" class="btn-submit" id="btnKonfirmasiBayar">Konfirmasi Bayar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL STRUK -->
+  <?php if ($receiptData !== null): ?>
+  <div class="modal-backdrop <?= $autoPrintReceipt ? 'is-open' : '' ?>" id="modalStruk" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header no-print">
+        <h2>Struk Transaksi</h2>
+        <button type="button" class="modal-close" data-close-modal="modalStruk">&times;</button>
+      </div>
+      <div class="receipt-box">
+        <div class="receipt-title">ADRIS WATER</div>
+        <div class="receipt-sub">No. #<?= (int) $receiptData['id_transaksi'] ?> &bull; <?= htmlspecialchars($receiptData['tanggal'], ENT_QUOTES, 'UTF-8') ?></div>
+        <div>Kasir: <?= htmlspecialchars($receiptData['kasir'], ENT_QUOTES, 'UTF-8') ?></div>
+        <div>Pelanggan: <?= htmlspecialchars($receiptData['pelanggan'], ENT_QUOTES, 'UTF-8') ?></div>
+        <div>Metode: <?= htmlspecialchars($receiptData['metode'], ENT_QUOTES, 'UTF-8') ?>
+          <?php if ($receiptData['metode'] === 'TRANSFER'): ?>
+            (<?= htmlspecialchars($receiptData['bank_tujuan'], ENT_QUOTES, 'UTF-8') ?>
+            <?php if ($receiptData['no_ref'] !== '-'): ?> / Ref: <?= htmlspecialchars($receiptData['no_ref'], ENT_QUOTES, 'UTF-8') ?><?php endif; ?>)
+          <?php endif; ?>
+        </div>
+        <div class="receipt-divider"></div>
+        <table class="receipt-table">
+          <?php foreach ($receiptData['items'] as $it): ?>
+            <tr>
+              <td><?= htmlspecialchars($it['nama_produk'], ENT_QUOTES, 'UTF-8') ?> x<?= (int) $it['qty'] ?></td>
+              <td>Rp <?= number_format((float) $it['subtotal'], 0, ',', '.') ?></td>
+            </tr>
+          <?php endforeach; ?>
+        </table>
+        <div class="receipt-divider"></div>
+        <div class="summary-row strong"><span>Total</span><span>Rp <?= number_format((float) $receiptData['total'], 0, ',', '.') ?></span></div>
+        <div class="summary-row"><span>Bayar</span><span>Rp <?= number_format((float) $receiptData['bayar'], 0, ',', '.') ?></span></div>
+        <div class="summary-row"><span>Kembalian</span><span>Rp <?= number_format((float) $receiptData['kembalian'], 0, ',', '.') ?></span></div>
+        <div class="receipt-divider"></div>
+        <div class="receipt-sub" style="margin-bottom:0;">Terima kasih telah berbelanja</div>
+      </div>
+      <div class="modal-actions no-print" style="margin-top:14px;">
+        <button type="button" class="btn-cancel" data-close-modal="modalStruk">Tutup</button>
+        <button type="button" class="btn-submit" onclick="window.print()">Cetak Struk</button>
+      </div>
+    </div>
+  </div>
+  <?php endif; ?>
+
+  <script>
+    const productListEl = document.getElementById('productList');
+    const cartListEl = document.getElementById('cartList');
+    const totalTextEl = document.getElementById('totalText');
+    const cartJsonInput = document.getElementById('cartJsonInput');
+    const searchInput = document.getElementById('searchProduk');
+    const checkoutForm = document.getElementById('checkoutForm');
+    const pelangganSelect = document.getElementById('pelangganSelect');
+
+    let cart = [];
+    let currentTotal = 0;
+    let selectedMethod = 'TUNAI';
+
+    const formatRp = (num) => 'Rp ' + Math.round(num).toLocaleString('id-ID');
+
+    function openModalById(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.add('is-open');
+    }
+    function closeModalById(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.remove('is-open');
+    }
+
+    document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => closeModalById(btn.dataset.closeModal));
+    });
+    document.querySelectorAll('.modal-backdrop').forEach((modal) => {
+      modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('is-open'); });
+    });
+
+    function syncProductHighlights() {
+      const ids = new Set(cart.map((i) => i.id_produk));
+      document.querySelectorAll('.product-item').forEach((el) => {
+        el.classList.toggle('selected', ids.has(Number(el.dataset.id)));
+      });
+    }
+
+    function renderCart() {
+      syncProductHighlights();
+      if (cart.length === 0) {
+        cartListEl.innerHTML = '<div class="empty-cart">Klik tombol + pada produk untuk menambahkan.</div>';
+        currentTotal = 0;
+        totalTextEl.textContent = 'Rp 0';
+        cartJsonInput.value = '[]';
+        return;
+      }
+      let total = 0;
+      cartListEl.innerHTML = cart.map((item) => {
+        const sub = item.price * item.qty;
+        total += sub;
+        return `
+          <div class="cart-item" data-id="${item.id_produk}">
+            <span class="cart-name">${item.name}</span>
+            <input type="number" class="cart-qty" min="1" max="${item.stock}" value="${item.qty}">
+            <span class="cart-subtotal">${formatRp(sub)}</span>
+            <button type="button" class="btn-remove">&times;</button>
+          </div>
+        `;
+      }).join('');
+      currentTotal = total;
+      totalTextEl.textContent = formatRp(total);
+      cartJsonInput.value = JSON.stringify(cart.map((i) => ({ id_produk: i.id_produk, qty: i.qty })));
+    }
+
+    productListEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('.btn-plus');
+      if (!btn) return;
+      const itemEl = btn.closest('.product-item');
+      const id = Number(itemEl.dataset.id);
+      const name = itemEl.dataset.name;
+      const price = Number(itemEl.dataset.price);
+      const stock = Number(itemEl.dataset.stock);
+      if (stock <= 0) return alert('Stok produk ini habis.');
+      const existing = cart.find((i) => i.id_produk === id);
+      if (existing) {
+        if (existing.qty >= stock) return alert('Maksimal stok: ' + stock);
+        existing.qty += 1;
+      } else {
+        cart.push({ id_produk: id, name, price, stock, qty: 1 });
+      }
+      renderCart();
+    });
+
+    cartListEl.addEventListener('change', (e) => {
+      const input = e.target.closest('.cart-qty');
+      if (!input) return;
+      const id = Number(input.closest('.cart-item').dataset.id);
+      const item = cart.find((i) => i.id_produk === id);
+      if (!item) return;
+      let qty = parseInt(input.value, 10) || 1;
+      if (qty < 1) qty = 1;
+      if (item.stock > 0 && qty > item.stock) qty = item.stock;
+      item.qty = qty;
+      renderCart();
+    });
+
+    cartListEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('.btn-remove');
+      if (!btn) return;
+      const id = Number(btn.closest('.cart-item').dataset.id);
+      cart = cart.filter((i) => i.id_produk !== id);
+      renderCart();
+    });
+
+    document.getElementById('btnHapusSemua').addEventListener('click', () => { cart = []; renderCart(); });
+    document.getElementById('btnTransaksiBaru').addEventListener('click', () => {
+      cart = [];
+      searchInput.value = '';
+      document.querySelectorAll('.product-item').forEach((el) => (el.style.display = ''));
+      renderCart();
+    });
+
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value.trim().toLowerCase();
+      document.querySelectorAll('.product-item').forEach((el) => {
+        el.style.display = (el.dataset.name || '').toLowerCase().includes(q) ? '' : 'none';
+      });
+    });
+
+    // Tambah pelanggan cepat dari dropdown
+    document.getElementById('btnBukaModalPelanggan').addEventListener('click', () => {
+      document.getElementById('plgModalErr').style.display = 'none';
+      openModalById('modalTambahPelanggan');
+    });
+
+    document.getElementById('formTambahPelanggan').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById('plgModalErr');
+      errBox.style.display = 'none';
+      const fd = new FormData(e.target);
+      fd.append('action', 'add_pelanggan_ajax');
+
+      try {
+        const res = await fetch('data_transaksi.php', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          errBox.textContent = data.message || 'Gagal menambah pelanggan.';
+          errBox.style.display = 'block';
+          return;
+        }
+        const opt = document.createElement('option');
+        opt.value = String(data.pelanggan.id_pelanggan);
+        opt.textContent = data.pelanggan.nama_pelanggan;
+        pelangganSelect.appendChild(opt);
+        pelangganSelect.value = opt.value;
+        e.target.reset();
+        closeModalById('modalTambahPelanggan');
+      } catch {
+        errBox.textContent = 'Terjadi kesalahan jaringan.';
+        errBox.style.display = 'block';
+      }
+    });
+
+    // Modal pembayaran
+    const inputUangBayar = document.getElementById('inputUangBayar');
+    const kembalianText = document.getElementById('kembalianText');
+
+    function updateKembalian() {
+      const bayar = Number(inputUangBayar.value || 0);
+      const kembali = Math.max(0, bayar - currentTotal);
+      kembalianText.textContent = formatRp(kembali);
+    }
+
+    document.getElementById('btnBukaBayar').addEventListener('click', () => {
+      if (cart.length === 0) return alert('Tambahkan minimal satu produk sebelum membayar.');
+      document.getElementById('modalTotalText').textContent = formatRp(currentTotal);
+      selectedMethod = 'TUNAI';
+      document.querySelectorAll('.method-btn').forEach((b) => b.classList.toggle('active', b.dataset.method === 'TUNAI'));
+      document.getElementById('panelTunai').style.display = '';
+      document.getElementById('panelTransfer').style.display = 'none';
+      inputUangBayar.value = String(Math.round(currentTotal));
+      updateKembalian();
+      openModalById('modalBayar');
+    });
+
+    document.querySelectorAll('.method-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedMethod = btn.dataset.method;
+        document.querySelectorAll('.method-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        document.getElementById('panelTunai').style.display = selectedMethod === 'TUNAI' ? '' : 'none';
+        document.getElementById('panelTransfer').style.display = selectedMethod === 'TRANSFER' ? '' : 'none';
+      });
+    });
+
+    inputUangBayar.addEventListener('input', updateKembalian);
+    document.querySelectorAll('.quick-money button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const q = btn.dataset.quick;
+        inputUangBayar.value = q === 'PAS' ? String(Math.round(currentTotal)) : q;
+        updateKembalian();
+      });
+    });
+
+    document.getElementById('btnKonfirmasiBayar').addEventListener('click', () => {
+      document.getElementById('metodeInput').value = selectedMethod;
+      document.getElementById('cetakStrukInput').value = document.getElementById('checkCetakStruk').checked ? '1' : '0';
+
+      if (selectedMethod === 'TUNAI') {
+        const bayar = Number(inputUangBayar.value || 0);
+        if (bayar < currentTotal) return alert('Uang tunai kurang dari total belanja.');
+        document.getElementById('uangBayarInput').value = String(bayar);
+        document.getElementById('bankTujuanInput').value = '';
+        document.getElementById('noRefInput').value = '';
+      } else {
+        const bank = document.getElementById('selectBank').value;
+        if (!bank) return alert('Pilih bank/e-wallet tujuan transfer.');
+        document.getElementById('bankTujuanInput').value = bank;
+        document.getElementById('noRefInput').value = document.getElementById('inputNoRef').value.trim();
+        document.getElementById('uangBayarInput').value = String(currentTotal);
+      }
+
+      checkoutForm.submit();
+    });
+
+    <?php if ($autoPrintReceipt && $receiptData !== null): ?>
+      window.addEventListener('load', () => setTimeout(() => window.print(), 250));
+    <?php endif; ?>
+  </script>
+</body>
+</html>

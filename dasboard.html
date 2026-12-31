@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dashboard - Adris Water</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      font-family: 'Inter', sans-serif;
+    }
+
+    body {
+      background-color: #ffffff;
+      color: #111111;
+      min-height: 100vh;
+      display: flex;
+    }
+
+    /* ================= SIDEBAR ================= */
+    .sidebar {
+      width: 245px;
+      min-height: 100vh;
+      background: linear-gradient(180deg, #f7faff 0%, #c8dcff 55%, #84afff 100%);
+      padding: 28px 0 28px 20px;
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding-right: 16px;
+      margin-bottom: 42px;
+    }
+
+    .brand img {
+      width: 44px;
+      height: 44px;
+      object-fit: contain;
+    }
+
+    .brand span {
+      font-size: 16px;
+      font-weight: 800;
+      color: #000000;
+      letter-spacing: 0.4px;
+    }
+
+    .menu-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: #5b6b82;
+      margin: 0 0 12px 12px;
+    }
+
+    .nav-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .nav-item a {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 12px 16px;
+      text-decoration: none;
+      color: #4f5e75;
+      font-size: 14px;
+      font-weight: 500;
+      border-radius: 10px 0 0 10px;
+      transition: background-color 0.2s, color 0.2s;
+    }
+
+    .nav-item a:hover {
+      background-color: rgba(255, 255, 255, 0.5);
+      color: #000000;
+    }
+
+    .nav-item.active a {
+      background-color: #ffffff;
+      color: #000000;
+      font-weight: 700;
+    }
+
+    .nav-item svg {
+      width: 22px;
+      height: 22px;
+      flex-shrink: 0;
+    }
+
+    .sidebar-bottom {
+      margin-top: auto;
+      padding-top: 32px;
+    }
+
+    /* ================= MAIN CONTENT ================= */
+    .main-content {
+      flex: 1;
+      padding: 28px 36px 36px;
+      background-color: #ffffff;
+      overflow-x: auto;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 22px;
+    }
+
+    .header h1 {
+      font-size: 28px;
+      font-weight: 800;
+      color: #000000;
+    }
+
+    .user-profile {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .avatar {
+      width: 38px;
+      height: 38px;
+      border: 1px solid #333333;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #000000;
+    }
+
+    .user-info {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+    }
+
+    .user-info .name {
+      font-size: 13px;
+      font-weight: 500;
+      color: #111111;
+    }
+
+    .user-info .role-badge {
+      background-color: #000000;
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 500;
+      padding: 2px 28px;
+      border-radius: 12px;
+    }
+
+    /* Filter Pills */
+    .filter-select {
+      appearance: none;
+      -webkit-appearance: none;
+      background-color: #000000;
+      color: #ffffff;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 38px 8px 16px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 14px center;
+      outline: none;
+    }
+
+    .date-filter {
+      margin-bottom: 18px;
+    }
+
+    /* ================= STAT CARDS ================= */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 18px;
+      margin-bottom: 30px;
+    }
+
+    .stat-card {
+      background-color: #ffffff;
+      border-radius: 10px;
+      padding: 28px 16px 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      border: 1.5px solid #e5e7eb;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .stat-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 14px rgba(0, 0, 0, 0.06);
+    }
+
+    .stat-card.purple { border-color: #7c67ff; }
+    .stat-card.red    { border-color: #ff6b6b; }
+    .stat-card.green  { border-color: #5ee672; }
+    .stat-card.yellow { border-color: #ffdf5d; }
+
+    .stat-card svg {
+      width: 48px;
+      height: 48px;
+      color: #000000;
+      margin-bottom: 14px;
+    }
+
+    .stat-card .stat-title {
+      font-size: 13.5px;
+      color: #222222;
+      margin-bottom: 6px;
+    }
+
+    .stat-card .stat-value {
+      font-size: 15px;
+      font-weight: 700;
+      color: #000000;
+    }
+
+    /* ================= CHARTS SECTION ================= */
+    .section-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+
+    .section-header h2 {
+      font-size: 19px;
+      font-weight: 700;
+      color: #000000;
+    }
+
+    .charts-grid {
+      display: grid;
+      grid-template-columns: 1.65fr 1fr;
+      gap: 20px;
+      align-items: stretch;
+    }
+
+    .chart-card {
+      border: 1px solid #555555;
+      border-radius: 10px;
+      padding: 18px 20px;
+      background-color: #ffffff;
+    }
+
+    .chart-card.donut-card {
+      border: 1.5px solid #2b82ff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+    }
+
+    .right-charts {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Target Mingguan Card */
+    .target-card {
+      border: 1px solid #555555;
+      border-radius: 10px;
+      padding: 12px 16px;
+      background-color: #ffffff;
+    }
+
+    .target-label {
+      font-size: 11px;
+      color: #333333;
+      margin-bottom: 2px;
+    }
+
+    .target-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 8px;
+      gap: 8px;
+    }
+
+    .target-percent {
+      font-size: 14px;
+      font-weight: 700;
+      color: #000000;
+    }
+
+    .target-detail {
+      font-size: 10px;
+      color: #444444;
+    }
+
+    .progress-bar {
+      width: 100%;
+      height: 7px;
+      background-color: #e5e5e5;
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      width: 85%;
+      height: 100%;
+      background-color: #888888;
+      border-radius: 4px;
+    }
+
+    /* Responsive */
+    @media (max-width: 1024px) {
+      .stats-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .charts-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 768px) {
+      body {
+        flex-direction: column;
+      }
+      .sidebar {
+        width: 100%;
+        min-height: auto;
+        padding: 16px;
+      }
+      .nav-item a {
+        border-radius: 8px;
+      }
+      .main-content {
+        padding: 20px;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ================= SIDEBAR ================= -->
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="img/Logo Adris Water saja.png" alt="Adris Water">
+      <span>ADRIS WATER</span>
+    </div>
+
+    <div class="menu-label">Menu</div>
+    <ul class="nav-list">
+      <li class="nav-item active">
+        <a href="#">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <rect x="3" y="3" width="8" height="8" rx="2"/>
+            <rect x="13" y="3" width="8" height="8" rx="2"/>
+            <rect x="3" y="13" width="8" height="8" rx="2"/>
+            <rect x="13" y="13" width="8" height="8" rx="2"/>
+          </svg>
+          Dashboard
+        </a>
+      </li>
+      <li class="nav-item">
+        <a href="#">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v3h20v-3c0-3.33-6.67-5-10-5z"/>
+          </svg>
+          Data User
+        </a>
+      </li>
+      <li class="nav-item">
+        <a href="#">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>
+          </svg>
+          Data Pelanggan
+        </a>
+      </li>
+      <li class="nav-item">
+        <a href="#">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2L4 6.5v11L12 22l8-4.5v-11L12 2zm0 2.3L17.6 7.5 12 10.7 6.4 7.5 12 4.3zM6 9.3l5 2.8v6.2l-5-2.8V9.3zm12 6.2l-5 2.8v-6.2l5-2.8v6.2z"/>
+          </svg>
+          Data Produk
+        </a>
+      </li>
+      <li class="nav-item">
+        <a href="#">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/>
+          </svg>
+          Data Transaksi
+        </a>
+      </li>
+      <li class="nav-item">
+        <a href="#">
+          <svg viewBox="0 0 24 24" fill="currentColor">
+            <path d="M3 13h2v8H3v-8zm4-4h2v12H7V9zm4-4h2v16h-2V5zm5.5 7A4.5 4.5 0 1 0 21 16.5H16.5V12zm1.5-1.5V15h4.5a4.5 4.5 0 0 0-4.5-4.5z"/>
+          </svg>
+          Laporan
+        </a>
+      </li>
+    </ul>
+
+    <div class="sidebar-bottom">
+      <div class="menu-label">General</div>
+      <ul class="nav-list">
+        <li class="nav-item">
+          <a href="#">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.02 7.02 0 0 0-1.63-.94l-.36-2.54A.49.49 0 0 0 13.9 2h-3.84a.49.49 0 0 0-.49.41l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.68 8.47a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.8 14.15a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.25.41.49.41h3.84c.24 0 .44-.17.49-.41l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.01-1.58zM12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5z"/>
+            </svg>
+            Settings
+          </a>
+        </li>
+        <li class="nav-item">
+          <a href="index.html">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/>
+            </svg>
+            Logout
+          </a>
+        </li>
+      </ul>
+    </div>
+  </aside>
+
+  <!-- ================= MAIN CONTENT ================= -->
+  <main class="main-content">
+    <header class="header">
+      <h1>Dashboard</h1>
+      <div class="user-profile">
+        <div class="avatar">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/>
+          </svg>
+        </div>
+        <div class="user-info">
+          <span class="name">Nama pengguna</span>
+          <span class="role-badge">Role</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="date-filter">
+      <select class="filter-select" aria-label="Pilih tanggal">
+        <option value="2026-12-27">27/12/2026</option>
+        <option value="2026-12-28">28/12/2026</option>
+        <option value="2026-12-29">29/12/2026</option>
+      </select>
+    </div>
+
+    <!-- 4 Kartu Statistik -->
+    <section class="stats-grid">
+      <div class="stat-card purple">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/>
+        </svg>
+        <div class="stat-title">Total Transaksi</div>
+        <div class="stat-value">95</div>
+      </div>
+
+      <div class="stat-card red">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2L4 6.5v11L12 22l8-4.5v-11L12 2zm0 2.3L17.6 7.5 12 10.7 6.4 7.5 12 4.3zM6 9.3l5 2.8v6.2l-5-2.8V9.3zm12 6.2l-5 2.8v-6.2l5-2.8v6.2z"/>
+        </svg>
+        <div class="stat-title">Produk Terjual</div>
+        <div class="stat-value">120 items</div>
+      </div>
+
+      <div class="stat-card green">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>
+        </svg>
+        <div class="stat-title">Pelanggan</div>
+        <div class="stat-value">56 orang</div>
+      </div>
+
+      <div class="stat-card yellow">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M3 13h2v8H3v-8zm4-4h2v12H7V9zm4-4h2v16h-2V5zm5.5 7A4.5 4.5 0 1 0 21 16.5H16.5V12zm1.5-1.5V15h4.5a4.5 4.5 0 0 0-4.5-4.5z"/>
+        </svg>
+        <div class="stat-title">Laporan</div>
+        <div class="stat-value">Tersedia</div>
+      </div>
+    </section>
+
+    <!-- Grafik Penjualan -->
+    <div class="section-header">
+      <h2>Grafik Penjualan</h2>
+      <select class="filter-select" aria-label="Rentang waktu">
+        <option value="7">7 Hari Terakhir</option>
+        <option value="30">30 Hari Terakhir</option>
+      </select>
+    </div>
+
+    <section class="charts-grid">
+      <!-- Grafik Garis (SVG) -->
+      <div class="chart-card">
+        <svg viewBox="0 0 560 270" width="100%" height="100%" aria-label="Grafik Garis Penjualan">
+          <!-- Garis Grid Horizontal -->
+          <g stroke="#e6e6e6" stroke-width="1">
+            <line x1="55" y1="30" x2="535" y2="30"/>
+            <line x1="55" y1="80" x2="535" y2="80"/>
+            <line x1="55" y1="130" x2="535" y2="130"/>
+            <line x1="55" y1="180" x2="535" y2="180"/>
+            <line x1="55" y1="230" x2="535" y2="230" stroke="#bdbdbd"/>
+          </g>
+
+          <!-- Label Sumbu Y -->
+          <g font-size="11" fill="#555555" text-anchor="end">
+            <text x="45" y="34">4 jt</text>
+            <text x="45" y="84">3 jt</text>
+            <text x="45" y="134">2 jt</text>
+            <text x="45" y="184">1 jt</text>
+            <text x="45" y="234">0</text>
+          </g>
+
+          <!-- Garis Data -->
+          <polyline
+            fill="none"
+            stroke="#111111"
+            stroke-width="1.8"
+            points="65,137 142,78 218,113 295,193 372,126 448,122 525,139"
+          />
+
+          <!-- Titik Data -->
+          <g fill="#ffffff" stroke="#111111" stroke-width="1.8">
+            <circle cx="65" cy="137" r="4"/>
+            <circle cx="142" cy="78" r="4"/>
+            <circle cx="218" cy="113" r="4"/>
+            <circle cx="295" cy="193" r="4"/>
+            <circle cx="372" cy="126" r="4"/>
+            <circle cx="448" cy="122" r="4"/>
+            <circle cx="525" cy="139" r="4"/>
+          </g>
+
+          <!-- Label Sumbu X -->
+          <g font-size="11" fill="#555555" text-anchor="middle">
+            <text x="65" y="250">Sen</text>
+            <text x="142" y="250">Sel</text>
+            <text x="218" y="250">Rab</text>
+            <text x="295" y="250">Kam</text>
+            <text x="372" y="250">Jum</text>
+            <text x="448" y="250">Sab</text>
+            <text x="525" y="250">Min</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- Kanan: Donut Chart & Target Mingguan -->
+      <div class="right-charts">
+        <div class="chart-card donut-card">
+          <svg viewBox="0 0 320 215" width="100%" height="100%" aria-label="Proporsi Penjualan Produk">
+            <g transform="translate(160, 108)">
+              <!-- Donut slices (radius 54, stroke-width 28, circumference ≈ 339.29) -->
+              <!-- Tutup galon baru: 14% (47.5) -->
+              <circle r="54" fill="none" stroke="#d9d9d9" stroke-width="28" stroke-dasharray="47.5 291.8" stroke-dashoffset="84.8"/>
+              <!-- Segel: 8% (27.1) -->
+              <circle r="54" fill="none" stroke="#b3b3b3" stroke-width="28" stroke-dasharray="27.1 312.2" stroke-dashoffset="37.3"/>
+              <!-- Galon RO: 35% (118.75) -->
+              <circle r="54" fill="none" stroke="#3b3b3b" stroke-width="28" stroke-dasharray="118.75 220.54" stroke-dashoffset="10.2"/>
+              <!-- Air mineral: 25% (84.8) -->
+              <circle r="54" fill="none" stroke="#7d7d7d" stroke-width="28" stroke-dasharray="84.8 254.5" stroke-dashoffset="-108.55"/>
+              <!-- Aqua asli: 18% (61.1) -->
+              <circle r="54" fill="none" stroke="#9e9e9e" stroke-width="28" stroke-dasharray="61.1 278.2" stroke-dashoffset="-193.35"/>
+
+              <!-- Persentase di dalam donat -->
+              <text x="22" y="-49" font-size="10" font-weight="600" fill="#222222" text-anchor="middle">14%</text>
+              <text x="53" y="-12" font-size="10" font-weight="600" fill="#222222" text-anchor="middle">8%</text>
+              <text x="23" y="54" font-size="10" font-weight="600" fill="#ffffff" text-anchor="middle">35%</text>
+              <text x="-52" y="18" font-size="10" font-weight="600" fill="#ffffff" text-anchor="middle">25%</text>
+              <text x="-31" y="-41" font-size="10" font-weight="600" fill="#222222" text-anchor="middle">18%</text>
+
+              <!-- Teks Tengah -->
+              <text x="0" y="-2" font-size="14" font-weight="800" fill="#000000" text-anchor="middle">Rp 14,2 jt</text>
+              <text x="0" y="13" font-size="10" fill="#555555" text-anchor="middle">Total</text>
+
+              <!-- Label Luar -->
+              <text x="-48" y="-76" font-size="10.5" fill="#222222" text-anchor="end">Aqua asli</text>
+              <text x="22" y="-78" font-size="10.5" fill="#222222" text-anchor="start">Tutup galon baru</text>
+              <text x="78" y="-22" font-size="10.5" fill="#222222" text-anchor="start">Segel</text>
+              <text x="64" y="68" font-size="10.5" fill="#222222" text-anchor="start">Galon RO</text>
+              <text x="-74" y="34" font-size="10.5" fill="#222222" text-anchor="end">Air mineral</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="target-card">
+          <div class="target-label">Target Mingguan</div>
+          <div class="target-row">
+            <span class="target-percent">85% Tercapai</span>
+            <span class="target-detail">Rp 14,2 jt dari target Rp 16,5 jt</span>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-fill"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+</body>
+</html>
