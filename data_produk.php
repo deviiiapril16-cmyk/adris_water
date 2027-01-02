@@ -2,13 +2,41 @@
 session_start();
 require_once __DIR__ . '/config/db.php';
 
-if (!isset($_SESSION['user'])) {
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Cache-Control: post-check=0, pre-check=0', false);
+header('Pragma: no-cache');
+header('Expires: Sat, 26 Jul 1997 05:00:00 GMT');
+
+$redirectLogin = static function (): void {
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $params = session_get_cookie_params();
+        setcookie(
+            session_name(),
+            '',
+            time() - 42000,
+            $params['path'],
+            $params['domain'],
+            $params['secure'],
+            $params['httponly']
+        );
+    }
+    session_destroy();
+    header('Location: index.php');
+    exit;
+};
+
+if (!isset($_SESSION['user']) || !is_array($_SESSION['user'])) {
     header('Location: index.php');
     exit;
 }
 
 $currentUser = $_SESSION['user'];
 $idLogin = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
+if ($idLogin <= 0) {
+    $redirectLogin();
+}
+
 $namaRaw = (string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna');
 $roleRaw = (string) ($currentUser['role'] ?? 'Role');
 $fotoProfilRaw = (string) ($currentUser['foto_profil'] ?? '');
@@ -22,28 +50,30 @@ try {
     $hasFotoProfilCol = false;
 }
 
-if ($idLogin > 0) {
-    try {
-        $sqlLogin = $hasFotoProfilCol
-            ? 'SELECT nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
-            : 'SELECT nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
-        $stmtLogin = $pdo->prepare($sqlLogin);
-        $stmtLogin->execute(['id' => $idLogin]);
-        if ($dbLogin = $stmtLogin->fetch()) {
-            $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
-            $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
-            if ($hasFotoProfilCol) {
-                $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
-                if ($fotoProfilRaw !== '') {
-                    $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
-                } else {
-                    unset($_SESSION['user']['foto_profil']);
-                }
-            }
-        }
-    } catch (Throwable $e) {
-        // Fallback ke data session bila query gagal
+try {
+    $sqlLogin = $hasFotoProfilCol
+        ? 'SELECT id_user, nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
+        : 'SELECT id_user, nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
+    $stmtLogin = $pdo->prepare($sqlLogin);
+    $stmtLogin->execute(['id' => $idLogin]);
+    $dbLogin = $stmtLogin->fetch();
+
+    if (!$dbLogin) {
+        $redirectLogin();
     }
+
+    $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
+    $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
+    if ($hasFotoProfilCol) {
+        $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
+        if ($fotoProfilRaw !== '') {
+            $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
+        } else {
+            unset($_SESSION['user']['foto_profil']);
+        }
+    }
+} catch (Throwable $e) {
+    $redirectLogin();
 }
 
 $namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
@@ -68,7 +98,8 @@ $oldEdit = [
     'stok'        => '0',
 ];
 
-$redirectUrl = 'data_produk.php';
+$searchQ = trim((string) ($_GET['q'] ?? ''));
+$redirectUrl = 'data_produk.php' . ($searchQ !== '' ? ('?q=' . urlencode($searchQ)) : '');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $actionType = (string) ($_POST['action_type'] ?? '');
@@ -184,11 +215,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$stmt = $pdo->query(
-    'SELECT id_produk, nama_produk, harga, stok
-     FROM `produk`
-     ORDER BY id_produk ASC'
-);
+if ($searchQ !== '') {
+    $stmt = $pdo->prepare(
+        'SELECT id_produk, nama_produk, harga, stok
+         FROM `produk`
+         WHERE nama_produk LIKE :q
+            OR CAST(id_produk AS CHAR) LIKE :q
+            OR CAST(harga AS CHAR) LIKE :q
+            OR CAST(stok AS CHAR) LIKE :q
+         ORDER BY id_produk ASC'
+    );
+    $stmt->execute(['q' => '%' . $searchQ . '%']);
+} else {
+    $stmt = $pdo->query(
+        'SELECT id_produk, nama_produk, harga, stok
+         FROM `produk`
+         ORDER BY id_produk ASC'
+    );
+}
 $produkList = $stmt->fetchAll();
 
 $flash = (string) ($_SESSION['flash'] ?? '');
@@ -321,11 +365,20 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
       color: #000000;
     }
 
-    .user-profile {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
+.user-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: inherit;
+  padding: 4px 8px;
+  border-radius: 12px;
+  transition: background-color 0.15s ease;
+}
+
+.user-profile:hover {
+  background-color: #f1f5f9;
+}
 
     .avatar {
       width: 42px;
@@ -338,6 +391,8 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
       color: #000000;
       overflow: hidden;
       flex-shrink: 0;
+      border: none;
+      box-shadow: none;
     }
 
     .avatar img {
@@ -345,6 +400,8 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
       height: 100%;
       object-fit: cover;
       display: block;
+      border: none;
+      box-shadow: none;
     }
 
     .user-info {
@@ -403,6 +460,7 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
       position: relative;
       display: flex;
       align-items: center;
+      gap: 8px;
     }
 
     .search-box svg {
@@ -424,6 +482,17 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
 
     .search-box input:focus {
       border-color: #2563eb;
+    }
+
+    .btn-reset {
+      background: #edf2fb;
+      color: #111111;
+      border: 1px solid #94a3b8;
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      text-decoration: none;
     }
 
     .flash {
@@ -698,78 +767,19 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
 
     <div class="menu-label">Menu</div>
     <ul class="nav-list">
-      <li class="nav-item">
-        <a href="dashboard.php">
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <rect x="3" y="3" width="8" height="8" rx="2"/>
-            <rect x="13" y="3" width="8" height="8" rx="2"/>
-            <rect x="3" y="13" width="8" height="8" rx="2"/>
-            <rect x="13" y="13" width="8" height="8" rx="2"/>
-          </svg>
-          Dashboard
-        </a>
-      </li>
-      <li class="nav-item">
-        <a href="data_user.php">
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v3h20v-3c0-3.33-6.67-5-10-5z"/>
-          </svg>
-          Data User
-        </a>
-      </li>
-      <li class="nav-item">
-        <a href="data_pelanggan.php">
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>
-          </svg>
-          Data Pelanggan
-        </a>
-      </li>
-      <li class="nav-item active">
-        <a href="data_produk.php">
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 2L4 6.5v11L12 22l8-4.5v-11L12 2zm0 2.3L17.6 7.5 12 10.7 6.4 7.5 12 4.3zM6 9.3l5 2.8v6.2l-5-2.8V9.3zm12 6.2l-5 2.8v-6.2l5-2.8v6.2z"/>
-          </svg>
-          Data Produk
-        </a>
-      </li>
-      <li class="nav-item">
-        <a href="transaksi.php">
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/>
-          </svg>
-          Transaksi
-        </a>
-      </li>
-      <li class="nav-item">
-        <a href="laporan.php">
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <path d="M3 13h2v8H3v-8zm4-4h2v12H7V9zm4-4h2v16h-2V5zm5.5 7A4.5 4.5 0 1 0 21 16.5H16.5V12zm1.5-1.5V15h4.5a4.5 4.5 0 0 0-4.5-4.5z"/>
-          </svg>
-          Laporan
-        </a>
-      </li>
+      <li class="nav-item"><a href="dashboard.php"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>Dashboard</a></li>
+      <li class="nav-item"><a href="data_user.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v3h20v-3c0-3.33-6.67-5-10-5z"/></svg>Data User</a></li>
+      <li class="nav-item"><a href="data_pelanggan.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>Data Pelanggan</a></li>
+      <li class="nav-item active"><a href="data_produk.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L4 6.5v11L12 22l8-4.5v-11L12 2zm0 2.3L17.6 7.5 12 10.7 6.4 7.5 12 4.3zM6 9.3l5 2.8v6.2l-5-2.8V9.3zm12 6.2l-5 2.8v-6.2l5-2.8v6.2z"/></svg>Data Produk</a></li>
+      <li class="nav-item"><a href="transaksi.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/></svg>Transaksi</a></li>
+      <li class="nav-item"><a href="laporan.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h2v8H3v-8zm4-4h2v12H7V9zm4-4h2v16h-2V5zm5.5 7A4.5 4.5 0 1 0 21 16.5H16.5V12zm1.5-1.5V15h4.5a4.5 4.5 0 0 0-4.5-4.5z"/></svg>Laporan</a></li>
     </ul>
 
     <div class="sidebar-bottom">
       <div class="menu-label">General</div>
       <ul class="nav-list">
-        <li class="nav-item">
-          <a href="settings.php">
-            <svg viewBox="0 0 24 24" fill="currentColor">
-              <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.02 7.02 0 0 0-1.63-.94l-.36-2.54A.49.49 0 0 0 13.9 2h-3.84a.49.49 0 0 0-.49.41l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.68 8.47a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.8 14.15a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.25.41.49.41h3.84c.24 0 .44-.17.49-.41l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.01-1.58zM12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5z"/>
-            </svg>
-            Settings
-          </a>
-        </li>
-        <li class="nav-item">
-          <a href="logout.php">
-            <svg viewBox="0 0 24 24" fill="currentColor">
-              <path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/>
-            </svg>
-            Logout
-          </a>
-        </li>
+        <li class="nav-item"><a href="settings.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.02 7.02 0 0 0-1.63-.94l-.36-2.54A.49.49 0 0 0 13.9 2h-3.84a.49.49 0 0 0-.49.41l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.68 8.47a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.8 14.15a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.25.41.49.41h3.84c.24 0 .44-.17.49-.41l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.01-1.58zM12 15.5A3.5 3.5 0 1 1 15.5 12 3.5 3.5 0 0 1 12 15.5z"/></svg>Settings</a></li>
+        <li class="nav-item"><a href="logout.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg>Logout</a></li>
       </ul>
     </div>
   </aside>
@@ -778,21 +788,19 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
   <main class="main-content">
     <header class="header">
       <h1>Data Produk</h1>
-      <div class="user-profile">
-        <div class="avatar">
-          <?php if ($fotoProfilSrc !== ''): ?>
-            <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
-          <?php else: ?>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/>
-            </svg>
-          <?php endif; ?>
-        </div>
-        <div class="user-info">
-          <span class="name"><?= $namaUser ?></span>
-          <span class="role-badge"><?= $roleUser ?></span>
-        </div>
-      </div>
+<a href="settings.php?tab=akun" class="user-profile" title="Buka Profil Akun">
+  <div class="avatar" aria-hidden="true">
+    <?php if ($fotoProfilSrc !== ''): ?>
+      <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+    <?php else: ?>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+    <?php endif; ?>
+  </div>
+  <div class="user-info">
+    <span class="name"><?= $namaUser ?></span>
+    <span class="role-badge"><?= $roleUser ?></span>
+  </div>
+</a>
     </header>
 
     <?php if ($flash !== ''): ?>
@@ -811,11 +819,16 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
         </svg>
         <input
           type="search"
+          id="searchProdukInput"
           name="q"
+          value="<?= htmlspecialchars($searchQ, ENT_QUOTES, 'UTF-8') ?>"
           placeholder="Cari produk..."
           aria-label="Cari produk"
           autocomplete="off"
         >
+        <?php if ($searchQ !== ''): ?>
+          <a href="data_produk.php" class="btn-reset">Reset</a>
+        <?php endif; ?>
       </form>
     </div>
 
@@ -833,7 +846,9 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
         <tbody>
           <?php if (empty($produkList)): ?>
             <tr>
-              <td colspan="5" class="empty-row">Belum ada data produk di database.</td>
+              <td colspan="5" class="empty-row">
+                <?= $searchQ !== '' ? 'Produk tidak ditemukan.' : 'Belum ada data produk di database.' ?>
+              </td>
             </tr>
           <?php else: ?>
             <?php foreach ($produkList as $row): ?>
@@ -844,7 +859,7 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
                 $hargaFmt = number_format($hargaVal, 0, ',', '.');
                 $stokVal = (int) $row['stok'];
               ?>
-              <tr>
+              <tr class="produk-row">
                 <td><?= $idProduk ?></td>
                 <td><?= htmlspecialchars($namaRow, ENT_QUOTES, 'UTF-8') ?></td>
                 <td><?= $hargaFmt ?></td>
@@ -887,6 +902,9 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
               </tr>
             <?php endforeach; ?>
           <?php endif; ?>
+          <tr id="liveEmptyRow" style="display:none;">
+            <td colspan="5" class="empty-row">Produk tidak ditemukan.</td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -1056,14 +1074,31 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
       target.classList.remove('is-open');
     }
 
-    const openAddBtn = document.getElementById('openTambahProduk');
-    if (openAddBtn) {
-      openAddBtn.addEventListener('click', () => openModalById('modalTambahProduk', '#add_nama_produk'));
-    }
+    document.getElementById('openTambahProduk')?.addEventListener('click', () => {
+      openModalById('modalTambahProduk', '#add_nama_produk');
+    });
+
+    document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        closeModalById(btn.getAttribute('data-close-modal'));
+      });
+    });
+
+    modals.forEach((backdrop) => {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) closeModalById(backdrop.id);
+      });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        modals.forEach((m) => m.classList.remove('is-open'));
+      }
+    });
 
     document.querySelectorAll('.btn-edit-produk').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.getElementById('edit_id_produk').value = btn.dataset.id || '0';
+        document.getElementById('edit_id_produk').value = btn.dataset.id || '';
         document.getElementById('edit_nama_produk').value = btn.dataset.nama || '';
         document.getElementById('edit_harga').value = btn.dataset.harga || '0';
         document.getElementById('edit_stok').value = btn.dataset.stok || '0';
@@ -1073,66 +1108,29 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
 
     document.querySelectorAll('.btn-delete-produk').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const id = btn.dataset.id || '0';
-        const nama = btn.dataset.nama || '';
-        document.getElementById('hapus_id_produk').value = id;
+        const nama = btn.dataset.nama || 'produk ini';
+        document.getElementById('hapus_id_produk').value = btn.dataset.id || '0';
         document.getElementById('hapusProdukDesc').textContent =
-          `Yakin ingin menghapus produk "${nama}"? Tindakan ini tidak bisa dibatalkan.`;
+          'Yakin ingin menghapus produk "' + nama + '"?';
         openModalById('modalHapusProduk');
       });
     });
 
-    document.querySelectorAll('[data-close-modal]').forEach((btn) => {
-      btn.addEventListener('click', () => closeModalById(btn.dataset.closeModal));
-    });
+    // Live search di tabel produk
+    const searchInput = document.getElementById('searchProdukInput');
+    const produkRows = Array.from(document.querySelectorAll('.produk-row'));
+    const liveEmptyRow = document.getElementById('liveEmptyRow');
 
-    modals.forEach((modal) => {
-      modal.addEventListener('click', (e) => {
-        if (e.target === modal) modal.classList.remove('is-open');
-      });
-    });
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        modals.forEach((modal) => modal.classList.remove('is-open'));
-      }
-    });
-
-    // ================= LIVE SEARCH (TANPA ENTER) =================
-    const searchForm = document.getElementById('searchProdukForm');
-    const searchInput = searchForm ? searchForm.querySelector('input[name="q"]') : null;
-    const tableBody = document.querySelector('.data-table tbody');
-
-    if (searchForm) {
-      searchForm.addEventListener('submit', (e) => e.preventDefault());
-    }
-
-    if (searchInput && tableBody) {
-      const rows = Array.from(tableBody.querySelectorAll('tr')).filter(
-        (tr) => !tr.querySelector('.empty-row')
-      );
-
+    if (searchInput && produkRows.length > 0) {
       searchInput.addEventListener('input', () => {
         const q = searchInput.value.trim().toLowerCase();
-        let visibleCount = 0;
-
-        rows.forEach((tr) => {
-          const match = tr.textContent.toLowerCase().includes(q);
-          tr.style.display = match ? '' : 'none';
-          if (match) visibleCount++;
+        let visible = 0;
+        produkRows.forEach((row) => {
+          const match = q === '' || row.textContent.toLowerCase().includes(q);
+          row.style.display = match ? '' : 'none';
+          if (match) visible += 1;
         });
-
-        let noMatchRow = tableBody.querySelector('.no-match-row');
-        if (visibleCount === 0 && rows.length > 0) {
-          if (!noMatchRow) {
-            noMatchRow = document.createElement('tr');
-            noMatchRow.className = 'no-match-row';
-            noMatchRow.innerHTML = '<td colspan="5" class="empty-row">Produk tidak ditemukan.</td>';
-            tableBody.appendChild(noMatchRow);
-          }
-        } else if (noMatchRow) {
-          noMatchRow.remove();
-        }
+        if (liveEmptyRow) liveEmptyRow.style.display = visible === 0 ? '' : 'none';
       });
     }
   </script>

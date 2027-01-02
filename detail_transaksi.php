@@ -2,13 +2,41 @@
 session_start();
 require_once __DIR__ . '/config/db.php';
 
-if (!isset($_SESSION['user'])) {
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Cache-Control: post-check=0, pre-check=0', false);
+header('Pragma: no-cache');
+header('Expires: Sat, 26 Jul 1997 05:00:00 GMT');
+
+$redirectLogin = static function (): void {
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $params = session_get_cookie_params();
+        setcookie(
+            session_name(),
+            '',
+            time() - 42000,
+            $params['path'],
+            $params['domain'],
+            $params['secure'],
+            $params['httponly']
+        );
+    }
+    session_destroy();
+    header('Location: index.php');
+    exit;
+};
+
+if (!isset($_SESSION['user']) || !is_array($_SESSION['user'])) {
     header('Location: index.php');
     exit;
 }
 
 $currentUser = $_SESSION['user'];
 $idLogin = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
+if ($idLogin <= 0) {
+    $redirectLogin();
+}
+
 $namaRaw = (string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna');
 $roleRaw = (string) ($currentUser['role'] ?? 'Role');
 $fotoProfilRaw = (string) ($currentUser['foto_profil'] ?? '');
@@ -22,28 +50,30 @@ try {
     $hasFotoProfilCol = false;
 }
 
-if ($idLogin > 0) {
-    try {
-        $sqlLogin = $hasFotoProfilCol
-            ? 'SELECT nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
-            : 'SELECT nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
-        $stmtLogin = $pdo->prepare($sqlLogin);
-        $stmtLogin->execute(['id' => $idLogin]);
-        if ($dbLogin = $stmtLogin->fetch()) {
-            $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
-            $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
-            if ($hasFotoProfilCol) {
-                $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
-                if ($fotoProfilRaw !== '') {
-                    $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
-                } else {
-                    unset($_SESSION['user']['foto_profil']);
-                }
-            }
-        }
-    } catch (Throwable $e) {
-        // Fallback ke data session bila query gagal
+try {
+    $sqlLogin = $hasFotoProfilCol
+        ? 'SELECT id_user, nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
+        : 'SELECT id_user, nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
+    $stmtLogin = $pdo->prepare($sqlLogin);
+    $stmtLogin->execute(['id' => $idLogin]);
+    $dbLogin = $stmtLogin->fetch();
+
+    if (!$dbLogin) {
+        $redirectLogin();
     }
+
+    $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
+    $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
+    if ($hasFotoProfilCol) {
+        $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
+        if ($fotoProfilRaw !== '') {
+            $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
+        } else {
+            unset($_SESSION['user']['foto_profil']);
+        }
+    }
+} catch (Throwable $e) {
+    $redirectLogin();
 }
 
 $namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
@@ -360,7 +390,20 @@ $hasActiveFilter = ($search !== '' || $tglAwal !== '' || $tglAkhir !== '');
     .main-content { flex: 1; padding: 28px 40px 40px; min-width: 0; display: flex; flex-direction: column; }
     .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
     .header h1 { font-size: 32px; font-weight: 800; color: #000000; }
-    .user-profile { display: flex; align-items: center; gap: 12px; }
+.user-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: inherit;
+  padding: 4px 8px;
+  border-radius: 12px;
+  transition: background-color 0.15s ease;
+}
+
+.user-profile:hover {
+  background-color: #f1f5f9;
+}
     .avatar {
       width: 42px; height: 42px; background-color: #d9d9d9; border-radius: 50%;
       display: flex; align-items: center; justify-content: center; color: #000000;
@@ -496,19 +539,19 @@ $hasActiveFilter = ($search !== '' || $tglAwal !== '' || $tglAkhir !== '');
   <main class="main-content">
     <header class="header">
       <h1><?= $trx ? 'Detail Transaksi #' . (int) $trx['id_transaksi'] : 'Detail Transaksi' ?></h1>
-      <div class="user-profile">
-        <div class="avatar" aria-hidden="true">
-          <?php if ($fotoProfilSrc !== ''): ?>
-            <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
-          <?php else: ?>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
-          <?php endif; ?>
-        </div>
-        <div class="user-info">
-          <span class="name"><?= $namaUser ?></span>
-          <span class="role-badge"><?= $roleUser ?></span>
-        </div>
-      </div>
+<a href="settings.php?tab=akun" class="user-profile" title="Buka Profil Akun">
+  <div class="avatar" aria-hidden="true">
+    <?php if ($fotoProfilSrc !== ''): ?>
+      <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+    <?php else: ?>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+    <?php endif; ?>
+  </div>
+  <div class="user-info">
+    <span class="name"><?= $namaUser ?></span>
+    <span class="role-badge"><?= $roleUser ?></span>
+  </div>
+</a>
     </header>
 
     <?php if ($flashOk !== ''): ?><div class="alert alert-ok"><?= htmlspecialchars($flashOk, ENT_QUOTES, 'UTF-8') ?></div><?php endif; ?>
@@ -648,31 +691,38 @@ $hasActiveFilter = ($search !== '' || $tglAwal !== '' || $tglAkhir !== '');
         const awal = tglAwalInput ? tglAwalInput.value : '';
         const akhir = tglAkhirInput ? tglAkhirInput.value : '';
 
-        let visibleCount = 0;
-        let visibleTotal = 0;
+        let visible = 0;
+        let sum = 0;
 
         detailRows.forEach((row) => {
           const textMatch = q === '' || row.textContent.toLowerCase().includes(q);
           const rowDate = row.dataset.date || '';
-          const awalMatch = awal === '' || (rowDate !== '' && rowDate >= awal);
-          const akhirMatch = akhir === '' || (rowDate !== '' && rowDate <= akhir);
-          const match = textMatch && awalMatch && akhirMatch;
+          const dateMatch =
+            (!awal || (rowDate !== '' && rowDate >= awal)) &&
+            (!akhir || (rowDate !== '' && rowDate <= akhir));
 
-          row.style.display = match ? '' : 'none';
-          if (match) {
-            visibleCount += 1;
-            visibleTotal += Number(row.dataset.subtotal || 0);
+          const show = textMatch && dateMatch;
+          row.style.display = show ? '' : 'none';
+          if (show) {
+            visible += 1;
+            sum += Number(row.dataset.subtotal || 0);
           }
         });
 
-        if (totalCell) totalCell.textContent = 'Rp ' + Math.round(visibleTotal).toLocaleString('id-ID');
-        if (totalRow) totalRow.style.display = visibleCount > 0 ? '' : 'none';
-        if (liveEmptyRow) liveEmptyRow.style.display = visibleCount === 0 ? '' : 'none';
+        if (totalCell) {
+          totalCell.textContent = 'Rp ' + Math.round(sum).toLocaleString('id-ID');
+        }
+        if (totalRow) {
+          totalRow.style.display = visible === 0 ? 'none' : '';
+        }
+        if (liveEmptyRow) {
+          liveEmptyRow.style.display = visible === 0 ? '' : 'none';
+        }
       };
 
-      if (searchInput) searchInput.addEventListener('input', applyLiveFilter);
-      if (tglAwalInput) tglAwalInput.addEventListener('change', applyLiveFilter);
-      if (tglAkhirInput) tglAkhirInput.addEventListener('change', applyLiveFilter);
+      searchInput?.addEventListener('input', applyLiveFilter);
+      tglAwalInput?.addEventListener('change', applyLiveFilter);
+      tglAkhirInput?.addEventListener('change', applyLiveFilter);
     }
   </script>
 </body>

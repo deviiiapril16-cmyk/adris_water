@@ -2,13 +2,40 @@
 session_start();
 require_once __DIR__ . '/config/db.php';
 
-if (!isset($_SESSION['user'])) {
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Cache-Control: post-check=0, pre-check=0', false);
+header('Pragma: no-cache');
+header('Expires: Sat, 26 Jul 1997 05:00:00 GMT');
+
+$redirectLogin = static function (): void {
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $params = session_get_cookie_params();
+        setcookie(
+            session_name(),
+            '',
+            time() - 42000,
+            $params['path'],
+            $params['domain'],
+            $params['secure'],
+            $params['httponly']
+        );
+    }
+    session_destroy();
+    header('Location: index.php');
+    exit;
+};
+
+if (!isset($_SESSION['user']) || !is_array($_SESSION['user'])) {
     header('Location: index.php');
     exit;
 }
 
 $currentUser = $_SESSION['user'];
 $idUser = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
+if ($idUser <= 0) {
+    $redirectLogin();
+}
 
 // Deteksi kolom opsional pada tabel `user` agar aman di berbagai skema
 $userCols = [];
@@ -33,7 +60,7 @@ $usernameRaw = (string) ($currentUser['username'] ?? '');
 $createdAtRaw = (string) ($currentUser['created_at'] ?? '');
 $fotoProfilRaw = (string) ($currentUser['foto_profil'] ?? '');
 
-if ($idUser > 0) {
+try {
     $selectCols = ['id_user', 'nama_user', 'role'];
     if ($hasUsernameCol) {
         $selectCols[] = 'username';
@@ -49,24 +76,35 @@ if ($idUser > 0) {
         'SELECT ' . implode(', ', $selectCols) . ' FROM `user` WHERE id_user = :id LIMIT 1'
     );
     $stmtUser->execute(['id' => $idUser]);
-    if ($dbUser = $stmtUser->fetch()) {
-        $namaRaw = (string) ($dbUser['nama_user'] ?? $namaRaw);
-        $roleRaw = (string) ($dbUser['role'] ?? $roleRaw);
-        if ($hasUsernameCol) {
-            $usernameRaw = (string) ($dbUser['username'] ?? '');
-        }
-        if ($hasCreatedAtCol) {
-            $createdAtRaw = (string) ($dbUser['created_at'] ?? '');
-        }
-        if ($hasFotoProfilCol) {
-            $fotoProfilRaw = (string) ($dbUser['foto_profil'] ?? '');
-        }
+    $dbUser = $stmtUser->fetch();
+    if (!$dbUser) {
+        $redirectLogin();
     }
+
+    $namaRaw = (string) ($dbUser['nama_user'] ?? $namaRaw);
+    $roleRaw = (string) ($dbUser['role'] ?? $roleRaw);
+    if ($hasUsernameCol) {
+        $usernameRaw = (string) ($dbUser['username'] ?? '');
+    }
+    if ($hasCreatedAtCol) {
+        $createdAtRaw = (string) ($dbUser['created_at'] ?? '');
+    }
+    if ($hasFotoProfilCol) {
+        $fotoProfilRaw = (string) ($dbUser['foto_profil'] ?? '');
+    }
+} catch (Throwable $e) {
+    $redirectLogin();
 }
 
+$isAdmin = (strtolower($roleRaw) === 'admin');
 $namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
 $roleUser = htmlspecialchars($roleRaw, ENT_QUOTES, 'UTF-8');
 $tglDibuatFmt = $createdAtRaw !== '' ? date('d/m/Y', strtotime($createdAtRaw)) : date('d/m/Y');
+
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+$csrfToken = $_SESSION['csrf_token'];
 
 $activeTab = ($_GET['tab'] ?? 'depot') === 'akun' ? 'akun' : 'depot';
 $errorMsg = '';
@@ -106,7 +144,7 @@ try {
     $hasDepotTable = false;
 }
 
-// Helper upload foto (dipakai bersama untuk depot & akun)
+// Helper upload foto (validasi MIME aktual via getimagesize + ekstensi + ukuran)
 $uploadFoto = static function (array $fileSpec, string $prefix, string &$errOut): ?string {
     $uploadErr = (int) ($fileSpec['error'] ?? UPLOAD_ERR_NO_FILE);
     if ($uploadErr === UPLOAD_ERR_NO_FILE) {
@@ -132,14 +170,8 @@ $uploadFoto = static function (array $fileSpec, string $prefix, string &$errOut)
     $ext = strtolower(pathinfo((string) ($fileSpec['name'] ?? ''), PATHINFO_EXTENSION));
     $allowedExt = ['jpg', 'jpeg', 'png', 'webp'];
 
-    $mime = '';
-    if (function_exists('finfo_open')) {
-        $finfo = finfo_open(FILEINFO_MIME_TYPE);
-        if ($finfo) {
-            $mime = (string) finfo_file($finfo, $tmpName);
-            finfo_close($finfo);
-        }
-    }
+    $imgInfo = @getimagesize($tmpName);
+    $mime = is_array($imgInfo) ? (string) ($imgInfo['mime'] ?? '') : '';
 
     $allowedMime = [
         'image/jpeg' => 'jpg',
@@ -147,11 +179,11 @@ $uploadFoto = static function (array $fileSpec, string $prefix, string &$errOut)
         'image/webp' => 'webp',
     ];
 
-    if (!in_array($ext, $allowedExt, true) || ($mime !== '' && !isset($allowedMime[$mime]))) {
+    if (!in_array($ext, $allowedExt, true) || !isset($allowedMime[$mime])) {
         $errOut = 'Format foto harus JPG, PNG, atau WEBP.';
         return null;
     }
-    if ($size > 3 * 1024 * 1024) {
+    if ($size <= 0 || $size > 3 * 1024 * 1024) {
         $errOut = 'Ukuran foto maksimal 3 MB.';
         return null;
     }
@@ -161,7 +193,7 @@ $uploadFoto = static function (array $fileSpec, string $prefix, string &$errOut)
         mkdir($uploadDir, 0775, true);
     }
 
-    $saveExt = $ext === 'jpeg' ? 'jpg' : $ext;
+    $saveExt = $allowedMime[$mime];
     $fileName = $prefix . '_' . time() . '_' . bin2hex(random_bytes(3)) . '.' . $saveExt;
     if (move_uploaded_file($tmpName, $uploadDir . '/' . $fileName)) {
         return 'img/' . $fileName;
@@ -172,98 +204,105 @@ $uploadFoto = static function (array $fileSpec, string $prefix, string &$errOut)
 };
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $postedCsrf = (string) ($_POST['csrf_token'] ?? '');
     $formType = $_POST['form_type'] ?? 'depot';
 
-    if ($formType === 'depot') {
+    if (!hash_equals($csrfToken, $postedCsrf)) {
+        $errorMsg = 'Token keamanan tidak valid atau sesi kedaluwarsa. Muat ulang halaman.';
+    } elseif ($formType === 'depot') {
         $activeTab = 'depot';
-        $namaDepot = trim((string) ($_POST['nama_depot'] ?? ''));
-        $alamatDepot = trim((string) ($_POST['alamat_depot'] ?? ''));
-        $noHpAdmin = trim((string) ($_POST['no_hp_admin'] ?? ''));
-        $emailDepot = trim((string) ($_POST['email'] ?? ''));
-        $jamBuka = trim((string) ($_POST['jam_buka'] ?? '08:00'));
-        $jamTutup = trim((string) ($_POST['jam_tutup'] ?? '16:00'));
-        $hariDipilih = isset($_POST['hari']) && is_array($_POST['hari'])
-            ? array_values(array_intersect(array_keys($hariList), $_POST['hari']))
-            : [];
-
-        if ($namaDepot === '' || $alamatDepot === '' || $noHpAdmin === '' || $emailDepot === '') {
-            $errorMsg = 'Nama depot, alamat, no. HP admin, dan email wajib diisi.';
-        } elseif (!filter_var($emailDepot, FILTER_VALIDATE_EMAIL)) {
-            $errorMsg = 'Format email depot tidak valid.';
+        if (!$isAdmin) {
+            $errorMsg = 'Hanya admin yang boleh mengubah profil depot.';
         } else {
-            $fotoPath = (string) $profilDepot['foto_depot'];
-            $uploaded = $uploadFoto($_FILES['foto_depot'] ?? [], 'depot', $errorMsg);
-            if ($uploaded !== null) {
-                $fotoPath = $uploaded;
-            }
+            $namaDepot = trim((string) ($_POST['nama_depot'] ?? ''));
+            $alamatDepot = trim((string) ($_POST['alamat_depot'] ?? ''));
+            $noHpAdmin = trim((string) ($_POST['no_hp_admin'] ?? ''));
+            $emailDepot = trim((string) ($_POST['email'] ?? ''));
+            $jamBuka = trim((string) ($_POST['jam_buka'] ?? '08:00'));
+            $jamTutup = trim((string) ($_POST['jam_tutup'] ?? '16:00'));
+            $hariDipilih = isset($_POST['hari']) && is_array($_POST['hari'])
+                ? array_values(array_intersect(array_keys($hariList), $_POST['hari']))
+                : [];
 
-            if ($errorMsg === '') {
-                try {
-                    $hariCsv = implode(',', $hariDipilih);
-                    $jamBukaDb = strlen($jamBuka) === 5 ? $jamBuka . ':00' : $jamBuka;
-                    $jamTutupDb = strlen($jamTutup) === 5 ? $jamTutup . ':00' : $jamTutup;
+            if ($namaDepot === '' || $alamatDepot === '' || $noHpAdmin === '' || $emailDepot === '') {
+                $errorMsg = 'Nama depot, alamat, no. HP admin, dan email wajib diisi.';
+            } elseif (!filter_var($emailDepot, FILTER_VALIDATE_EMAIL)) {
+                $errorMsg = 'Format email depot tidak valid.';
+            } else {
+                $fotoPath = (string) $profilDepot['foto_depot'];
+                $uploaded = $uploadFoto($_FILES['foto_depot'] ?? [], 'depot', $errorMsg);
+                if ($uploaded !== null) {
+                    $fotoPath = $uploaded;
+                }
 
-                    if ($hasDepotTable) {
-                        $cek = $pdo->query('SELECT id_profil FROM `profil_depot` LIMIT 1')->fetch();
-                        if ($cek) {
-                            $stmtUpd = $pdo->prepare(
-                                'UPDATE `profil_depot`
-                                 SET nama_depot = :nama_depot,
-                                     alamat_depot = :alamat_depot,
-                                     no_hp_admin = :no_hp_admin,
-                                     email = :email,
-                                     jam_buka = :jam_buka,
-                                     jam_tutup = :jam_tutup,
-                                     hari_operasional = :hari_operasional,
-                                     foto_depot = :foto_depot
-                                 WHERE id_profil = :id_profil'
-                            );
-                            $stmtUpd->execute([
-                                'nama_depot'       => $namaDepot,
-                                'alamat_depot'     => $alamatDepot,
-                                'no_hp_admin'      => $noHpAdmin,
-                                'email'            => $emailDepot,
-                                'jam_buka'         => $jamBukaDb,
-                                'jam_tutup'        => $jamTutupDb,
-                                'hari_operasional' => $hariCsv,
-                                'foto_depot'       => $fotoPath,
-                                'id_profil'        => (int) $cek['id_profil'],
-                            ]);
+                if ($errorMsg === '') {
+                    try {
+                        $hariCsv = implode(',', $hariDipilih);
+                        $jamBukaDb = strlen($jamBuka) === 5 ? $jamBuka . ':00' : $jamBuka;
+                        $jamTutupDb = strlen($jamTutup) === 5 ? $jamTutup . ':00' : $jamTutup;
+
+                        if ($hasDepotTable) {
+                            $cek = $pdo->query('SELECT id_profil FROM `profil_depot` LIMIT 1')->fetch();
+                            if ($cek) {
+                                $stmtUpd = $pdo->prepare(
+                                    'UPDATE `profil_depot`
+                                     SET nama_depot = :nama_depot,
+                                         alamat_depot = :alamat_depot,
+                                         no_hp_admin = :no_hp_admin,
+                                         email = :email,
+                                         jam_buka = :jam_buka,
+                                         jam_tutup = :jam_tutup,
+                                         hari_operasional = :hari_operasional,
+                                         foto_depot = :foto_depot
+                                     WHERE id_profil = :id_profil'
+                                );
+                                $stmtUpd->execute([
+                                    'nama_depot'       => $namaDepot,
+                                    'alamat_depot'     => $alamatDepot,
+                                    'no_hp_admin'      => $noHpAdmin,
+                                    'email'            => $emailDepot,
+                                    'jam_buka'         => $jamBukaDb,
+                                    'jam_tutup'        => $jamTutupDb,
+                                    'hari_operasional' => $hariCsv,
+                                    'foto_depot'       => $fotoPath,
+                                    'id_profil'        => (int) $cek['id_profil'],
+                                ]);
+                            } else {
+                                $stmtIns = $pdo->prepare(
+                                    'INSERT INTO `profil_depot`
+                                        (nama_depot, alamat_depot, no_hp_admin, email, jam_buka, jam_tutup, hari_operasional, foto_depot)
+                                     VALUES
+                                        (:nama_depot, :alamat_depot, :no_hp_admin, :email, :jam_buka, :jam_tutup, :hari_operasional, :foto_depot)'
+                                );
+                                $stmtIns->execute([
+                                    'nama_depot'       => $namaDepot,
+                                    'alamat_depot'     => $alamatDepot,
+                                    'no_hp_admin'      => $noHpAdmin,
+                                    'email'            => $emailDepot,
+                                    'jam_buka'         => $jamBukaDb,
+                                    'jam_tutup'        => $jamTutupDb,
+                                    'hari_operasional' => $hariCsv,
+                                    'foto_depot'       => $fotoPath,
+                                ]);
+                            }
+                            $successMsg = 'Profil depot berhasil disimpan.';
                         } else {
-                            $stmtIns = $pdo->prepare(
-                                'INSERT INTO `profil_depot`
-                                    (nama_depot, alamat_depot, no_hp_admin, email, jam_buka, jam_tutup, hari_operasional, foto_depot)
-                                 VALUES
-                                    (:nama_depot, :alamat_depot, :no_hp_admin, :email, :jam_buka, :jam_tutup, :hari_operasional, :foto_depot)'
-                            );
-                            $stmtIns->execute([
-                                'nama_depot'       => $namaDepot,
-                                'alamat_depot'     => $alamatDepot,
-                                'no_hp_admin'      => $noHpAdmin,
-                                'email'            => $emailDepot,
-                                'jam_buka'         => $jamBukaDb,
-                                'jam_tutup'        => $jamTutupDb,
-                                'hari_operasional' => $hariCsv,
-                                'foto_depot'       => $fotoPath,
-                            ]);
+                            $successMsg = 'Perubahan tampil di halaman (buat tabel `profil_depot` agar tersimpan permanen).';
                         }
-                        $successMsg = 'Profil depot berhasil disimpan.';
-                    } else {
-                        $successMsg = 'Perubahan tampil di halaman (buat tabel `profil_depot` agar tersimpan permanen).';
-                    }
 
-                    $profilDepot = array_merge($profilDepot, [
-                        'nama_depot'       => $namaDepot,
-                        'alamat_depot'     => $alamatDepot,
-                        'no_hp_admin'      => $noHpAdmin,
-                        'email'            => $emailDepot,
-                        'jam_buka'         => $jamBukaDb,
-                        'jam_tutup'        => $jamTutupDb,
-                        'hari_operasional' => $hariCsv,
-                        'foto_depot'       => $fotoPath,
-                    ]);
-                } catch (Throwable $e) {
-                    $errorMsg = 'Gagal menyimpan profil depot: ' . $e->getMessage();
+                        $profilDepot = array_merge($profilDepot, [
+                            'nama_depot'       => $namaDepot,
+                            'alamat_depot'     => $alamatDepot,
+                            'no_hp_admin'      => $noHpAdmin,
+                            'email'            => $emailDepot,
+                            'jam_buka'         => $jamBukaDb,
+                            'jam_tutup'        => $jamTutupDb,
+                            'hari_operasional' => $hariCsv,
+                            'foto_depot'       => $fotoPath,
+                        ]);
+                    } catch (Throwable $e) {
+                        $errorMsg = 'Gagal menyimpan profil depot: ' . $e->getMessage();
+                    }
                 }
             }
         }
@@ -277,21 +316,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $hapusFoto = isset($_POST['hapus_foto_profil']) && $_POST['hapus_foto_profil'] === '1';
 
         $fotoAkunBaru = $uploadFoto($_FILES['foto_profil'] ?? [], 'user_' . max(1, $idUser), $errorMsg);
-
-        // Ganti password HANYA jika password_baru atau konfirmasi_password diisi
-        $inginGantiPassword = ($passBaru !== '' || $passKonf !== '');
+        $inginGantiPassword = ($passBaru !== '' || $passKonf !== '' || $passLama !== '');
 
         if ($errorMsg === '') {
             if ($namaBaru === '') {
                 $errorMsg = 'Nama lengkap wajib diisi.';
-            } elseif ($idUser <= 0) {
-                $errorMsg = 'ID user pada session tidak valid.';
             } elseif ($inginGantiPassword) {
-                if ($passBaru === '') {
+                if ($passLama === '') {
+                    $errorMsg = 'Masukkan password lama untuk mengganti password.';
+                } elseif ($passBaru === '') {
                     $errorMsg = 'Masukkan password baru.';
+                } elseif (strlen($passBaru) < 6) {
+                    $errorMsg = 'Password baru minimal 6 karakter.';
                 } elseif ($passBaru !== $passKonf) {
                     $errorMsg = 'Konfirmasi password baru tidak cocok.';
-                } elseif ($passLama !== '') {
+                } else {
                     $stmtPass = $pdo->prepare('SELECT password FROM `user` WHERE id_user = :id LIMIT 1');
                     $stmtPass->execute(['id' => $idUser]);
                     $storedHash = trim((string) ($stmtPass->fetchColumn() ?? ''));
@@ -329,7 +368,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 if ($inginGantiPassword && $passBaru !== '') {
                     $sets[] = 'password = :password';
-                    $params['password'] = md5($passBaru);
+                    $params['password'] = password_hash($passBaru, PASSWORD_DEFAULT);
                 }
 
                 $fotoFinal = $fotoProfilRaw;
@@ -375,16 +414,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
                 $fotoProfilRaw = $fotoFinal;
 
-                if ($fotoAkunBaru !== null && !$hasFotoProfilCol) {
-                    $successMsg = 'Profil diperbarui. Foto tersimpan di sesi; tambahkan kolom `foto_profil` (VARCHAR 255) di tabel `user` agar permanen di DB.';
-                } elseif ($fotoDihapus) {
-                    $successMsg = $inginGantiPassword
-                        ? 'Foto profil dihapus, profil akun dan password berhasil diperbarui.'
-                        : 'Foto profil berhasil dihapus.';
+                if ($fotoDihapus) {
+                    $successMsg = 'Foto profil berhasil dihapus.';
+                } elseif ($inginGantiPassword) {
+                    $successMsg = 'Profil akun dan password berhasil diperbarui.';
                 } else {
-                    $successMsg = $inginGantiPassword
-                        ? 'Profil akun dan password berhasil diperbarui.'
-                        : 'Profil akun berhasil diperbarui.';
+                    $successMsg = 'Profil akun berhasil diperbarui.';
                 }
             } catch (Throwable $e) {
                 $errorMsg = 'Gagal memperbarui akun: ' . $e->getMessage();
@@ -395,8 +430,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $jamBukaFmt = substr((string) $profilDepot['jam_buka'], 0, 5);
 $jamTutupFmt = substr((string) $profilDepot['jam_tutup'], 0, 5);
-$jamBukaDot = str_replace(':', '.', $jamBukaFmt);
-$jamTutupDot = str_replace(':', '.', $jamTutupFmt);
 $hariAktif = array_filter(array_map('trim', explode(',', (string) $profilDepot['hari_operasional'])));
 $fotoProfilSrc = trim($fotoProfilRaw);
 ?>
@@ -411,7 +444,6 @@ $fotoProfilSrc = trim($fotoProfilRaw);
     * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Inter', sans-serif; }
     body { background-color: #ffffff; color: #111111; min-height: 100vh; display: flex; }
 
-    /* ================= SIDEBAR ================= */
     .sidebar {
       width: 245px; min-height: 100vh;
       background: linear-gradient(180deg, #f7faff 0%, #c8dcff 55%, #84afff 100%);
@@ -432,11 +464,23 @@ $fotoProfilSrc = trim($fotoProfilRaw);
     .nav-item svg { width: 22px; height: 22px; flex-shrink: 0; }
     .sidebar-bottom { margin-top: auto; padding-top: 32px; }
 
-    /* ================= MAIN CONTENT ================= */
     .main-content { flex: 1; padding: 28px 40px 40px; min-width: 0; }
     .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; }
     .header h1 { font-size: 32px; font-weight: 800; color: #000000; }
-    .user-profile { display: flex; align-items: center; gap: 12px; }
+.user-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: inherit;
+  padding: 4px 8px;
+  border-radius: 12px;
+  transition: background-color 0.15s ease;
+}
+
+.user-profile:hover {
+  background-color: #f1f5f9;
+}
     .avatar {
       width: 42px; height: 42px; background-color: #d9d9d9; border-radius: 50%;
       display: flex; align-items: center; justify-content: center; color: #000000; overflow: hidden; flex-shrink: 0;
@@ -450,155 +494,74 @@ $fotoProfilSrc = trim($fotoProfilRaw);
     }
 
     .settings-card {
-      background-color: #edf2fb;
-      border-radius: 18px;
-      padding: 26px 32px 34px;
-      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+      background-color: #edf2fb; border-radius: 18px;
+      padding: 26px 32px 34px; box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
     }
-
     .tab-bar {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      background-color: #ffffff;
-      border-radius: 18px;
-      overflow: hidden;
-      margin-bottom: 28px;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+      display: grid; grid-template-columns: 1fr 1fr; background-color: #ffffff;
+      border-radius: 18px; overflow: hidden; margin-bottom: 28px;
     }
     .tab-btn {
-      padding: 14px 20px;
-      text-align: center;
-      text-decoration: none;
-      font-size: 16px;
-      font-weight: 600;
-      color: #64748b;
-      background-color: #ffffff;
-      transition: background-color 0.2s, color 0.2s;
+      padding: 14px 20px; text-align: center; text-decoration: none;
+      font-size: 16px; font-weight: 600; color: #64748b; background-color: #ffffff;
     }
-    .tab-btn.active {
-      background-color: #000000;
-      color: #ffffff;
-      border-radius: 18px;
-    }
+    .tab-btn.active { background-color: #000000; color: #ffffff; border-radius: 18px; }
 
-    .alert {
-      padding: 11px 14px; border-radius: 10px; font-size: 13.5px; margin-bottom: 18px;
-    }
+    .alert { padding: 11px 14px; border-radius: 10px; font-size: 13.5px; margin-bottom: 18px; }
     .alert-ok { background: #ecfdf5; border: 1px solid #86efac; color: #166534; }
     .alert-err { background: #fef2f2; border: 1px solid #fca5a5; color: #b91c1c; }
 
-    /* Depot layout: foto tampil utuh tanpa kepotong */
-    .depot-grid {
-      display: grid;
-      grid-template-columns: 260px 1fr;
-      gap: 26px;
-      align-items: start;
-    }
+    .depot-grid { display: grid; grid-template-columns: 260px 1fr; gap: 26px; align-items: start; }
     .photo-box { display: flex; flex-direction: column; gap: 10px; }
     .photo-preview {
-      width: 100%;
-      height: auto;
-      max-height: 260px;
-      border-radius: 14px;
-      overflow: hidden;
-      background-color: #dbeafe;
-      border: 1px solid #cbd5e1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      width: 100%; max-height: 260px; border-radius: 14px; overflow: hidden;
+      background-color: #dbeafe; border: 1px solid #cbd5e1; display: flex; align-items: center; justify-content: center;
     }
-    .photo-preview img {
-      width: 100%;
-      height: auto;
-      max-height: 260px;
-      object-fit: contain;
-      display: block;
-    }
+    .photo-preview img { width: 100%; max-height: 260px; object-fit: contain; display: block; }
     .photo-upload-label { font-size: 12.5px; color: #334155; font-weight: 500; }
     .photo-upload-input { font-size: 12px; color: #111111; }
 
     .form-fields { display: flex; flex-direction: column; gap: 14px; }
-    .field-group label {
-      display: block; font-size: 14px; font-weight: 700; color: #000000; margin-bottom: 6px;
-    }
+    .field-group label { display: block; font-size: 14px; font-weight: 700; color: #000000; margin-bottom: 6px; }
     .field-group input[type="text"],
     .field-group input[type="password"],
     .field-group textarea {
-      width: 100%;
-      background-color: #ffffff;
-      border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 10px 14px;
-      font-size: 14px;
-      color: #111111;
-      outline: none;
+      width: 100%; background-color: #ffffff; border: 1px solid #334155;
+      border-radius: 10px; padding: 10px 14px; font-size: 14px; color: #111111; outline: none;
     }
-    .field-group input[readonly] {
-      color: #94a3b8;
-      background-color: #f8fafc;
-      cursor: not-allowed;
-    }
+    .field-group input[readonly] { color: #94a3b8; background-color: #f8fafc; cursor: not-allowed; }
     .field-group textarea { min-height: 76px; resize: vertical; line-height: 1.45; }
 
-    .bottom-row {
-      margin-top: 22px;
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 24px;
-      align-items: end;
-    }
-    .hours-box {
-      background-color: #ffffff; border: 1px solid #334155; border-radius: 16px; padding: 16px 20px;
-    }
-    .hours-top {
-      display: flex; align-items: center; gap: 28px; flex-wrap: wrap;
-      margin-bottom: 14px; font-size: 14px; font-weight: 500;
-    }
-    .hours-top input[type="time"] {
-      border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px 8px; font-size: 13.5px; color: #111111;
-    }
-    .hours-summary { font-size: 12.5px; color: #475569; margin-left: auto; }
+    .bottom-row { margin-top: 22px; display: grid; grid-template-columns: 1fr auto; gap: 24px; align-items: end; }
+    .hours-box { background-color: #ffffff; border: 1px solid #334155; border-radius: 16px; padding: 16px 20px; }
+    .hours-top { display: flex; align-items: center; gap: 28px; flex-wrap: wrap; margin-bottom: 14px; font-size: 14px; }
+    .hours-top input[type="time"] { border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px 8px; font-size: 13.5px; }
     .days-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-    .day-check {
-      display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; cursor: pointer;
-    }
-    .day-check input { accent-color: #2563eb; width: 16px; height: 16px; cursor: pointer; }
+    .day-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+    .day-check input { accent-color: #2563eb; width: 16px; height: 16px; }
 
     .action-btns { display: flex; flex-direction: column; gap: 12px; align-items: flex-end; }
     .btn-save {
-      display: inline-flex; align-items: center; gap: 8px;
-      background-color: #ffffff; color: #000000; border: 1px solid #334155;
-      border-radius: 10px; padding: 10px 18px; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 8px; background-color: #ffffff; color: #000000;
+      border: 1px solid #334155; border-radius: 10px; padding: 10px 18px; font-size: 14px; font-weight: 600; cursor: pointer;
     }
-    .btn-save:hover { background-color: #f8fafc; }
     .btn-cancel {
       background-color: #ffffff; color: #000000; border: 1px solid #334155;
-      border-radius: 10px; padding: 10px 26px; font-size: 14px; font-weight: 500; text-decoration: none; text-align: center; cursor: pointer;
+      border-radius: 10px; padding: 10px 26px; font-size: 14px; text-decoration: none; text-align: center;
     }
-    .btn-cancel:hover { background-color: #f8fafc; }
 
-    /* Profil Akun layout: ukuran avatar tetap 82px */
-    .account-header {
-      display: flex; align-items: center; gap: 18px; margin-bottom: 24px; flex-wrap: wrap;
-    }
+    .account-header { display: flex; align-items: center; gap: 18px; margin-bottom: 24px; flex-wrap: wrap; }
     .account-avatar {
       width: 82px; height: 82px; border-radius: 50%; background-color: #d9d9d9;
-      display: flex; align-items: center; justify-content: center; color: #000000;
-      flex-shrink: 0; overflow: hidden; border: 1px solid #cbd5e1;
+      display: flex; align-items: center; justify-content: center; overflow: hidden; border: 1px solid #cbd5e1;
     }
     .account-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .account-meta { display: flex; flex-direction: column; gap: 4px; }
-    .account-title { font-size: 18px; font-weight: 800; color: #000000; }
+    .account-title { font-size: 18px; font-weight: 800; }
     .account-role { font-size: 14px; color: #334155; text-transform: capitalize; }
-    .account-photo-control { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
-
-    .account-grid {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 18px 34px; align-items: start;
-    }
+    .account-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 34px; align-items: start; }
     .account-col { display: flex; flex-direction: column; gap: 14px; }
-    .account-footer {
-      margin-top: 22px; display: flex; flex-direction: column; align-items: flex-end; gap: 12px;
-    }
+    .account-footer { margin-top: 22px; display: flex; flex-direction: column; align-items: flex-end; gap: 12px; }
 
     @media (max-width: 1024px) {
       .depot-grid, .account-grid { grid-template-columns: 1fr; }
@@ -608,20 +571,17 @@ $fotoProfilSrc = trim($fotoProfilRaw);
     @media (max-width: 768px) {
       body { flex-direction: column; }
       .sidebar { width: 100%; min-height: auto; padding: 16px; }
-      .nav-item a { border-radius: 8px; }
       .main-content { padding: 20px; }
       .settings-card { padding: 18px; }
     }
   </style>
 </head>
 <body>
-  <!-- ================= SIDEBAR ================= -->
   <aside class="sidebar">
     <div class="brand">
       <img src="img/Logo Adris Water saja.png" alt="Adris Water">
       <span>ADRIS WATER</span>
     </div>
-
     <div class="menu-label">Menu</div>
     <ul class="nav-list">
       <li class="nav-item"><a href="dashboard.php"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>Dashboard</a></li>
@@ -631,7 +591,6 @@ $fotoProfilSrc = trim($fotoProfilRaw);
       <li class="nav-item"><a href="transaksi.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/></svg>Transaksi</a></li>
       <li class="nav-item"><a href="laporan.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h2v8H3v-8zm4-4h2v12H7V9zm4-4h2v16h-2V5zm5.5 7A4.5 4.5 0 1 0 21 16.5H16.5V12zm1.5-1.5V15h4.5a4.5 4.5 0 0 0-4.5-4.5z"/></svg>Laporan</a></li>
     </ul>
-
     <div class="sidebar-bottom">
       <div class="menu-label">General</div>
       <ul class="nav-list">
@@ -641,23 +600,22 @@ $fotoProfilSrc = trim($fotoProfilRaw);
     </div>
   </aside>
 
-  <!-- ================= MAIN CONTENT ================= -->
   <main class="main-content">
     <header class="header">
       <h1>Setting</h1>
-      <div class="user-profile">
-        <div class="avatar">
-          <?php if ($fotoProfilSrc !== ''): ?>
-            <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
-          <?php else: ?>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
-          <?php endif; ?>
-        </div>
-        <div class="user-info">
-          <span class="name"><?= $namaUser ?></span>
-          <span class="role-badge"><?= $roleUser ?></span>
-        </div>
-      </div>
+<a href="settings.php?tab=akun" class="user-profile" title="Buka Profil Akun">
+  <div class="avatar" aria-hidden="true">
+    <?php if ($fotoProfilSrc !== ''): ?>
+      <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+    <?php else: ?>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+    <?php endif; ?>
+  </div>
+  <div class="user-info">
+    <span class="name"><?= $namaUser ?></span>
+    <span class="role-badge"><?= $roleUser ?></span>
+  </div>
+</a>
     </header>
 
     <section class="settings-card">
@@ -675,100 +633,82 @@ $fotoProfilSrc = trim($fotoProfilRaw);
 
       <?php if ($activeTab === 'depot'): ?>
         <form method="POST" action="settings.php?tab=depot" enctype="multipart/form-data">
+          <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
           <input type="hidden" name="form_type" value="depot">
 
           <div class="depot-grid">
             <div class="photo-box">
               <div class="photo-preview">
-                <img
-                  id="fotoPreview"
-                  src="<?= htmlspecialchars((string) $profilDepot['foto_depot'], ENT_QUOTES, 'UTF-8') ?>"
-                  alt="Foto Depot Adris Water"
-                  onerror="this.src='img/Logo Adris Water saja.png';"
-                >
+                <img id="fotoPreview" src="<?= htmlspecialchars((string) $profilDepot['foto_depot'], ENT_QUOTES, 'UTF-8') ?>" alt="Foto Depot Adris Water" onerror="this.src='img/Logo Adris Water saja.png';">
               </div>
               <label for="fotoDepotInput" class="photo-upload-label">Ganti Foto Depot (JPG/PNG/WEBP)</label>
-              <input type="file" id="fotoDepotInput" name="foto_depot" accept="image/jpeg,image/png,image/webp" class="photo-upload-input">
+              <input type="file" id="fotoDepotInput" name="foto_depot" accept="image/jpeg,image/png,image/webp" class="photo-upload-input" <?= $isAdmin ? '' : 'disabled' ?>>
             </div>
 
             <div class="form-fields">
               <div class="field-group">
                 <label for="nama_depot">Nama Depot</label>
-                <input type="text" id="nama_depot" name="nama_depot" value="<?= htmlspecialchars((string) $profilDepot['nama_depot'], ENT_QUOTES, 'UTF-8') ?>" required>
+                <input type="text" id="nama_depot" name="nama_depot" value="<?= htmlspecialchars((string) $profilDepot['nama_depot'], ENT_QUOTES, 'UTF-8') ?>" <?= $isAdmin ? 'required' : 'readonly' ?>>
               </div>
               <div class="field-group">
-                <label for="alamat_depot">Alamat Depot</label>
-                <textarea id="alamat_depot" name="alamat_depot" required><?= htmlspecialchars((string) $profilDepot['alamat_depot'], ENT_QUOTES, 'UTF-8') ?></textarea>
+                <label for="alamat_depot">Alamat</label>
+                <textarea id="alamat_depot" name="alamat_depot" <?= $isAdmin ? 'required' : 'readonly' ?>><?= htmlspecialchars((string) $profilDepot['alamat_depot'], ENT_QUOTES, 'UTF-8') ?></textarea>
               </div>
               <div class="field-group">
                 <label for="no_hp_admin">No. HP Admin</label>
-                <input type="text" id="no_hp_admin" name="no_hp_admin" value="<?= htmlspecialchars((string) $profilDepot['no_hp_admin'], ENT_QUOTES, 'UTF-8') ?>" required>
+                <input type="text" id="no_hp_admin" name="no_hp_admin" value="<?= htmlspecialchars((string) $profilDepot['no_hp_admin'], ENT_QUOTES, 'UTF-8') ?>" <?= $isAdmin ? 'required' : 'readonly' ?>>
               </div>
               <div class="field-group">
                 <label for="email">Email</label>
-                <input type="text" id="email" name="email" value="<?= htmlspecialchars((string) $profilDepot['email'], ENT_QUOTES, 'UTF-8') ?>" required>
+                <input type="text" id="email" name="email" value="<?= htmlspecialchars((string) $profilDepot['email'], ENT_QUOTES, 'UTF-8') ?>" <?= $isAdmin ? 'required' : 'readonly' ?>>
               </div>
             </div>
           </div>
 
           <div class="bottom-row">
-            <div>
-              <div class="field-group">
-                <label>Jam Operasional</label>
-                <div class="hours-box">
-                  <div class="hours-top">
-                    <span>Buka : <input type="time" name="jam_buka" value="<?= htmlspecialchars($jamBukaFmt, ENT_QUOTES, 'UTF-8') ?>" required></span>
-                    <span>Tutup : <input type="time" name="jam_tutup" value="<?= htmlspecialchars($jamTutupFmt, ENT_QUOTES, 'UTF-8') ?>" required></span>
-                    <span class="hours-summary"><?= htmlspecialchars($jamBukaDot . ' - ' . $jamTutupDot, ENT_QUOTES, 'UTF-8') ?></span>
-                  </div>
-                  <div class="days-row">
-                    <?php foreach ($hariList as $kodeHari => $labelHari): ?>
-                      <label class="day-check">
-                        <input type="checkbox" name="hari[]" value="<?= $kodeHari ?>" <?= in_array($kodeHari, $hariAktif, true) ? 'checked' : '' ?>>
-                        <?= $labelHari ?>
-                      </label>
-                    <?php endforeach; ?>
-                  </div>
-                </div>
+            <div class="hours-box">
+              <div class="hours-top">
+                <label>Jam Buka <input type="time" name="jam_buka" value="<?= htmlspecialchars($jamBukaFmt, ENT_QUOTES, 'UTF-8') ?>" <?= $isAdmin ? '' : 'disabled' ?>></label>
+                <label>Jam Tutup <input type="time" name="jam_tutup" value="<?= htmlspecialchars($jamTutupFmt, ENT_QUOTES, 'UTF-8') ?>" <?= $isAdmin ? '' : 'disabled' ?>></label>
+              </div>
+              <div class="days-row">
+                <?php foreach ($hariList as $keyHari => $labelHari): ?>
+                  <label class="day-check">
+                    <input type="checkbox" name="hari[]" value="<?= $keyHari ?>" <?= in_array($keyHari, $hariAktif, true) ? 'checked' : '' ?> <?= $isAdmin ? '' : 'disabled' ?>>
+                    <?= $labelHari ?>
+                  </label>
+                <?php endforeach; ?>
               </div>
             </div>
 
             <div class="action-btns">
-              <button type="submit" class="btn-save">&#128190; Simpan Perubahan</button>
-              <a href="settings.php?tab=depot" class="btn-cancel">Batal</a>
+              <?php if ($isAdmin): ?>
+                <button type="submit" class="btn-save">Simpan</button>
+              <?php endif; ?>
+              <a href="dashboard.php" class="btn-cancel">Batal</a>
             </div>
           </div>
         </form>
       <?php else: ?>
         <form method="POST" action="settings.php?tab=akun" enctype="multipart/form-data">
+          <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
           <input type="hidden" name="form_type" value="akun">
-          <input type="hidden" name="hapus_foto_profil" id="hapusFotoInput" value="0">
 
           <div class="account-header">
             <div class="account-avatar">
-              <img
-                id="akunFotoPreview"
-                src="<?= htmlspecialchars($fotoProfilSrc !== '' ? $fotoProfilSrc : 'img/Logo Adris Water saja.png', ENT_QUOTES, 'UTF-8') ?>"
-                alt="Foto Profil <?= $namaUser ?>"
-                style="<?= $fotoProfilSrc === '' ? 'display:none;' : '' ?>"
-                onerror="this.style.display='none';"
-              >
-              <svg id="akunAvatarFallback" width="44" height="44" viewBox="0 0 24 24" fill="currentColor" style="<?= $fotoProfilSrc !== '' ? 'display:none;' : '' ?>">
-                <path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/>
-              </svg>
+              <?php if ($fotoProfilSrc !== ''): ?>
+                <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+              <?php else: ?>
+                <svg width="36" height="36" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+              <?php endif; ?>
             </div>
             <div class="account-meta">
               <div class="account-title"><?= $namaUser ?></div>
               <div class="account-role"><?= $roleUser ?></div>
-              <div class="account-photo-control">
-                <label for="fotoProfilInput" class="photo-upload-label">Ganti Foto Profil (JPG/PNG/WEBP, maks 3 MB)</label>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <input type="file" id="fotoProfilInput" name="foto_profil" accept="image/jpeg,image/png,image/webp" class="photo-upload-input">
-                  <?php if ($fotoProfilSrc !== ''): ?>
-                    <button type="button" id="btnHapusFoto" class="btn-cancel" style="padding:6px 12px;font-size:12px;">Hapus Foto</button>
-                  <?php endif; ?>
-                </div>
-              </div>
+              <input type="file" name="foto_profil" accept="image/jpeg,image/png,image/webp">
+              <?php if ($fotoProfilSrc !== ''): ?>
+                <label><input type="checkbox" name="hapus_foto_profil" value="1"> Hapus foto profil</label>
+              <?php endif; ?>
             </div>
           </div>
 
@@ -780,37 +720,37 @@ $fotoProfilSrc = trim($fotoProfilRaw);
               </div>
               <div class="field-group">
                 <label for="username">Username</label>
-                <input type="text" id="username" name="username" value="<?= htmlspecialchars($usernameRaw, ENT_QUOTES, 'UTF-8') ?>" <?= $hasUsernameCol ? '' : 'readonly' ?>>
+                <input type="text" id="username" name="username" value="<?= htmlspecialchars($usernameRaw, ENT_QUOTES, 'UTF-8') ?>">
               </div>
               <div class="field-group">
-                <label for="role_view">Role</label>
-                <input type="text" id="role_view" value="<?= htmlspecialchars($roleRaw, ENT_QUOTES, 'UTF-8') ?>" readonly>
+                <label>Role</label>
+                <input type="text" value="<?= $roleUser ?>" readonly>
               </div>
               <div class="field-group">
-                <label for="tgl_dibuat">Tanggal Dibuat</label>
-                <input type="text" id="tgl_dibuat" value="<?= htmlspecialchars($tglDibuatFmt, ENT_QUOTES, 'UTF-8') ?>" readonly>
+                <label>Tanggal Dibuat</label>
+                <input type="text" value="<?= htmlspecialchars($tglDibuatFmt, ENT_QUOTES, 'UTF-8') ?>" readonly>
               </div>
             </div>
 
             <div class="account-col">
               <div class="field-group">
                 <label for="password_lama">Password Lama</label>
-                <input type="password" id="password_lama" name="password_lama" autocomplete="off" placeholder="•••••••• (tersimpan aman, opsional)">
+                <input type="password" id="password_lama" name="password_lama" autocomplete="current-password">
               </div>
               <div class="field-group">
                 <label for="password_baru">Password Baru</label>
-                <input type="password" id="password_baru" name="password_baru" autocomplete="new-password" placeholder="Kosongkan jika tidak ganti password">
+                <input type="password" id="password_baru" name="password_baru" autocomplete="new-password">
               </div>
               <div class="field-group">
-                <label for="konfirmasi_password">Konfirmasi Password Baru</label>
-                <input type="password" id="konfirmasi_password" name="konfirmasi_password" autocomplete="new-password" placeholder="Ulangi password baru">
+                <label for="konfirmasi_password">Konfirmasi Password</label>
+                <input type="password" id="konfirmasi_password" name="konfirmasi_password" autocomplete="new-password">
               </div>
             </div>
           </div>
 
           <div class="account-footer">
-            <button type="submit" class="btn-save">&#128190; Simpan Perubahan</button>
-            <a href="settings.php?tab=akun" class="btn-cancel">Batal</a>
+            <button type="submit" class="btn-save">Simpan</button>
+            <a href="dashboard.php" class="btn-cancel">Batal</a>
           </div>
         </form>
       <?php endif; ?>
@@ -818,47 +758,13 @@ $fotoProfilSrc = trim($fotoProfilRaw);
   </main>
 
   <script>
-    const bindPreview = (inputId, imgId, fallbackId, onAfterChange) => {
-      const input = document.getElementById(inputId);
-      const img = document.getElementById(imgId);
-      const fallback = fallbackId ? document.getElementById(fallbackId) : null;
-      if (!input || !img) return;
-      input.addEventListener('change', () => {
-        const file = input.files && input.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          img.src = String(e.target?.result || '');
-          img.style.display = 'block';
-          if (fallback) fallback.style.display = 'none';
-          if (typeof onAfterChange === 'function') onAfterChange();
-        };
-        reader.readAsDataURL(file);
-      });
-    };
-
-    const hapusFotoInput = document.getElementById('hapusFotoInput');
-    bindPreview('fotoDepotInput', 'fotoPreview', null, null);
-    bindPreview('fotoProfilInput', 'akunFotoPreview', 'akunAvatarFallback', () => {
-      if (hapusFotoInput) hapusFotoInput.value = '0';
+    const fotoDepotInput = document.getElementById('fotoDepotInput');
+    const fotoPreview = document.getElementById('fotoPreview');
+    fotoDepotInput?.addEventListener('change', () => {
+      const file = fotoDepotInput.files?.[0];
+      if (!file || !fotoPreview) return;
+      fotoPreview.src = URL.createObjectURL(file);
     });
-
-    const btnHapusFoto = document.getElementById('btnHapusFoto');
-    const fotoProfilInput = document.getElementById('fotoProfilInput');
-    const akunFotoPreview = document.getElementById('akunFotoPreview');
-    const akunAvatarFallback = document.getElementById('akunAvatarFallback');
-
-    if (btnHapusFoto && hapusFotoInput) {
-      btnHapusFoto.addEventListener('click', () => {
-        hapusFotoInput.value = '1';
-        if (fotoProfilInput) fotoProfilInput.value = '';
-        if (akunFotoPreview) {
-          akunFotoPreview.src = '';
-          akunFotoPreview.style.display = 'none';
-        }
-        if (akunAvatarFallback) akunAvatarFallback.style.display = 'block';
-      });
-    }
   </script>
 </body>
 </html>

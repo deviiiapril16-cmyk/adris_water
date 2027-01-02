@@ -2,13 +2,41 @@
 session_start();
 require_once __DIR__ . '/config/db.php';
 
-if (!isset($_SESSION['user'])) {
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Cache-Control: post-check=0, pre-check=0', false);
+header('Pragma: no-cache');
+header('Expires: Sat, 26 Jul 1997 05:00:00 GMT');
+
+$redirectLogin = static function (): void {
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $params = session_get_cookie_params();
+        setcookie(
+            session_name(),
+            '',
+            time() - 42000,
+            $params['path'],
+            $params['domain'],
+            $params['secure'],
+            $params['httponly']
+        );
+    }
+    session_destroy();
+    header('Location: index.php');
+    exit;
+};
+
+if (!isset($_SESSION['user']) || !is_array($_SESSION['user'])) {
     header('Location: index.php');
     exit;
 }
 
 $currentUser = $_SESSION['user'];
 $idLogin = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
+if ($idLogin <= 0) {
+    $redirectLogin();
+}
+
 $namaRaw = (string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna');
 $roleRaw = (string) ($currentUser['role'] ?? 'Role');
 $fotoProfilRaw = (string) ($currentUser['foto_profil'] ?? '');
@@ -22,33 +50,37 @@ try {
     $hasFotoProfilCol = false;
 }
 
-if ($idLogin > 0) {
-    try {
-        $sqlLogin = $hasFotoProfilCol
-            ? 'SELECT nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
-            : 'SELECT nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
-        $stmtLogin = $pdo->prepare($sqlLogin);
-        $stmtLogin->execute(['id' => $idLogin]);
-        if ($dbLogin = $stmtLogin->fetch()) {
-            $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
-            $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
-            if ($hasFotoProfilCol) {
-                $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
-                if ($fotoProfilRaw !== '') {
-                    $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
-                } else {
-                    unset($_SESSION['user']['foto_profil']);
-                }
-            }
-        }
-    } catch (Throwable $e) {
-        // Fallback ke data session bila query gagal
+try {
+    $sqlLogin = $hasFotoProfilCol
+        ? 'SELECT id_user, nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
+        : 'SELECT id_user, nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
+    $stmtLogin = $pdo->prepare($sqlLogin);
+    $stmtLogin->execute(['id' => $idLogin]);
+    $dbLogin = $stmtLogin->fetch();
+
+    if (!$dbLogin) {
+        $redirectLogin();
     }
+
+    $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
+    $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
+    if ($hasFotoProfilCol) {
+        $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
+        if ($fotoProfilRaw !== '') {
+            $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
+        } else {
+            unset($_SESSION['user']['foto_profil']);
+        }
+    }
+} catch (Throwable $e) {
+    $redirectLogin();
 }
 
 $namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
+$roleLower = strtolower($roleRaw);
 $roleUser = htmlspecialchars($roleRaw, ENT_QUOTES, 'UTF-8');
 $fotoProfilSrc = trim($fotoProfilRaw);
+$isAdmin = ($roleLower === 'admin');
 
 if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
@@ -84,6 +116,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if (!hash_equals($csrfToken, $postedCsrf) || $idTrx <= 0) {
         $_SESSION['flash'] = 'Permintaan tidak valid atau sesi kedaluwarsa.';
+        header('Location: ' . $redirectUrl);
+        exit;
+    }
+
+    if (!$isAdmin) {
+        $_SESSION['flash'] = 'Hanya admin yang boleh mengubah atau menghapus transaksi.';
         header('Location: ' . $redirectUrl);
         exit;
     }
@@ -143,7 +181,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $idPelanggan = ($idPelangganRaw !== '' && ctype_digit($idPelangganRaw)) ? (int) $idPelangganRaw : null;
 
         try {
-            // Pertahankan jam menit detik lama jika tanggalnya sama, atau pakai jam saat ini
             $stmtOld = $pdo->prepare('SELECT tanggal FROM `transaksi` WHERE id_transaksi = :id');
             $stmtOld->execute(['id' => $idTrx]);
             $oldTanggal = (string) ($stmtOld->fetchColumn() ?: '');
@@ -326,7 +363,20 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
     .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; }
     .header h1 { font-size: 32px; font-weight: 800; color: #000000; line-height: 1.15; }
     .print-brand-sub { display: none; }
-    .user-profile { display: flex; align-items: center; gap: 12px; }
+.user-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: inherit;
+  padding: 4px 8px;
+  border-radius: 12px;
+  transition: background-color 0.15s ease;
+}
+
+.user-profile:hover {
+  background-color: #f1f5f9;
+}
     .avatar {
       width: 42px; height: 42px; background-color: #d9d9d9; border-radius: 50%;
       display: flex; align-items: center; justify-content: center; color: #000000;
@@ -500,19 +550,19 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
         <h1>Laporan Penjualan</h1>
         <div class="print-brand-sub">Adris Water</div>
       </div>
-      <div class="user-profile">
-        <div class="avatar" aria-hidden="true">
-          <?php if ($fotoProfilSrc !== ''): ?>
-            <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
-          <?php else: ?>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
-          <?php endif; ?>
-        </div>
-        <div class="user-info">
-          <span class="name"><?= $namaUser ?></span>
-          <span class="role-badge"><?= $roleUser ?></span>
-        </div>
-      </div>
+<a href="settings.php?tab=akun" class="user-profile" title="Buka Profil Akun">
+  <div class="avatar" aria-hidden="true">
+    <?php if ($fotoProfilSrc !== ''): ?>
+      <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+    <?php else: ?>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+    <?php endif; ?>
+  </div>
+  <div class="user-info">
+    <span class="name"><?= $namaUser ?></span>
+    <span class="role-badge"><?= $roleUser ?></span>
+  </div>
+</a>
     </header>
 
     <?php if ($flash !== ''): ?><div class="flash"><?= htmlspecialchars($flash, ENT_QUOTES, 'UTF-8') ?></div><?php endif; ?>
@@ -606,34 +656,38 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
                 <td class="num">Rp <?= number_format($totalNum, 0, ',', '.') ?></td>
                 <td class="col-aksi">
                   <div class="action-links">
-                    <button
-                      type="button"
-                      class="btn-icon icon-edit"
-                      title="Edit transaksi"
-                      onclick="openEditModal(<?= $idTrx ?>, '<?= htmlspecialchars($tglYmd, ENT_QUOTES, 'UTF-8') ?>', '<?= htmlspecialchars($idPlg, ENT_QUOTES, 'UTF-8') ?>', <?= $totalNum ?>)"
-                    >
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                    </button>
-                    <form method="POST" action="laporan.php?tgl_awal=<?= urlencode($tglAwal) ?>&tgl_akhir=<?= urlencode($tglAkhir) ?>&q=<?= urlencode($searchQ) ?>" style="display:inline;" onsubmit="return confirm('Yakin ingin menghapus transaksi #<?= $idTrx ?>? Stok produk akan dikembalikan.');">
-                      <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
-                      <input type="hidden" name="action" value="delete">
-                      <input type="hidden" name="id_transaksi" value="<?= $idTrx ?>">
-                      <button type="submit" class="btn-icon icon-delete" title="Hapus transaksi">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+                    <?php if ($isAdmin): ?>
+                      <button
+                        type="button"
+                        class="btn-icon icon-edit"
+                        title="Edit transaksi"
+                        onclick="openEditModal(<?= $idTrx ?>, '<?= htmlspecialchars($tglYmd, ENT_QUOTES, 'UTF-8') ?>', '<?= htmlspecialchars($idPlg, ENT_QUOTES, 'UTF-8') ?>', <?= $totalNum ?>)"
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                       </button>
-                    </form>
+                      <form method="POST" action="laporan.php?tgl_awal=<?= urlencode($tglAwal) ?>&tgl_akhir=<?= urlencode($tglAkhir) ?>&q=<?= urlencode($searchQ) ?>" style="display:inline;" onsubmit="return confirm('Yakin ingin menghapus transaksi #<?= $idTrx ?>? Stok produk akan dikembalikan.');">
+                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
+                        <input type="hidden" name="action" value="delete">
+                        <input type="hidden" name="id_transaksi" value="<?= $idTrx ?>">
+                        <button type="submit" class="btn-icon icon-delete" title="Hapus transaksi">
+                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                        </button>
+                      </form>
+                    <?php else: ?>
+                      <span style="color:#64748b;font-size:12px;">-</span>
+                    <?php endif; ?>
                   </div>
                 </td>
               </tr>
             <?php endforeach; ?>
             <tr class="total-row" id="totalRow">
               <td colspan="4" style="text-align:right;">Total Keseluruhan</td>
-              <td class="num" id="totalKeseluruhanCell">Rp <?= number_format($totalKeseluruhan, 0, ',', '.') ?></td>
+              <td class="num" id="totalCell">Rp <?= number_format($totalKeseluruhan, 0, ',', '.') ?></td>
               <td class="col-aksi"></td>
             </tr>
           <?php endif; ?>
           <tr id="liveEmptyRow" style="display:none;">
-            <td colspan="6" class="empty-row">Tidak ada transaksi yang cocok dengan pencarian.</td>
+            <td colspan="6" class="empty-row">Tidak ada transaksi pada kriteria ini.</td>
           </tr>
         </tbody>
       </table>
@@ -641,22 +695,22 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
   </main>
 
   <!-- ================= MODAL EDIT TRANSAKSI ================= -->
-  <div class="modal-backdrop" id="editModal" aria-hidden="true">
+  <div class="modal-backdrop" id="editModal" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
     <div class="modal-card">
-      <h3>Edit Transaksi #<span id="editIdLabel"></span></h3>
+      <h3 id="editModalTitle">Edit Transaksi</h3>
       <form method="POST" action="laporan.php?tgl_awal=<?= urlencode($tglAwal) ?>&tgl_akhir=<?= urlencode($tglAkhir) ?>&q=<?= urlencode($searchQ) ?>">
         <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
         <input type="hidden" name="action" value="update">
-        <input type="hidden" name="id_transaksi" id="editIdInput">
+        <input type="hidden" name="id_transaksi" id="editIdTrx" value="">
 
         <div class="form-group">
           <label for="editTanggal">Tanggal</label>
-          <input type="date" id="editTanggal" name="tanggal" required>
+          <input type="date" name="tanggal" id="editTanggal" required>
         </div>
 
         <div class="form-group">
           <label for="editPelanggan">Pelanggan</label>
-          <select id="editPelanggan" name="id_pelanggan">
+          <select name="id_pelanggan" id="editPelanggan">
             <option value="">Pelanggan Umum</option>
             <?php foreach ($pelangganList as $plg): ?>
               <option value="<?= (int) $plg['id_pelanggan'] ?>">
@@ -668,12 +722,12 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
 
         <div class="form-group">
           <label for="editTotal">Total (Rp)</label>
-          <input type="number" id="editTotal" name="total" min="0" step="100" required>
+          <input type="number" name="total" id="editTotal" min="0" step="any" required>
         </div>
 
         <div class="modal-actions">
           <button type="button" class="btn-pill" onclick="closeEditModal()">Batal</button>
-          <button type="submit" class="btn-primary">Simpan Perubahan</button>
+          <button type="submit" class="btn-primary">Simpan</button>
         </div>
       </form>
     </div>
@@ -681,76 +735,65 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
 
   <script>
     const editModal = document.getElementById('editModal');
-    const editIdLabel = document.getElementById('editIdLabel');
-    const editIdInput = document.getElementById('editIdInput');
-    const editTanggal = document.getElementById('editTanggal');
-    const editPelanggan = document.getElementById('editPelanggan');
-    const editTotal = document.getElementById('editTotal');
 
-    function openEditModal(id, tglYmd, idPlg, total) {
-      editIdLabel.textContent = id;
-      editIdInput.value = id;
-      editTanggal.value = tglYmd;
-      editPelanggan.value = idPlg || '';
-      editTotal.value = Math.round(Number(total) || 0);
-      editModal.classList.add('open');
-      editModal.setAttribute('aria-hidden', 'false');
+    function openEditModal(idTrx, tglYmd, idPlg, totalNum) {
+      document.getElementById('editModalTitle').textContent = 'Edit Transaksi #' + idTrx;
+      document.getElementById('editIdTrx').value = String(idTrx);
+      document.getElementById('editTanggal').value = tglYmd;
+      document.getElementById('editPelanggan').value = idPlg || '';
+      document.getElementById('editTotal').value = String(totalNum);
+      editModal?.classList.add('open');
     }
 
     function closeEditModal() {
-      editModal.classList.remove('open');
-      editModal.setAttribute('aria-hidden', 'true');
+      editModal?.classList.remove('open');
     }
 
-    editModal.addEventListener('click', (e) => {
+    editModal?.addEventListener('click', (e) => {
       if (e.target === editModal) closeEditModal();
     });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && editModal.classList.contains('open')) closeEditModal();
-    });
 
-    // Live search + update nomor urut, total, dan link ekspor CSV
-    const liveInput = document.getElementById('liveSearchInput');
-    const liveForm = document.getElementById('liveSearchForm');
-    const exportCsvLink = document.getElementById('exportCsvLink');
+    const liveSearchInput = document.getElementById('liveSearchInput');
     const reportRows = Array.from(document.querySelectorAll('.report-row'));
-    const totalCell = document.getElementById('totalKeseluruhanCell');
+    const totalCell = document.getElementById('totalCell');
     const totalRow = document.getElementById('totalRow');
     const liveEmptyRow = document.getElementById('liveEmptyRow');
+    const exportCsvLink = document.getElementById('exportCsvLink');
 
-    if (liveForm) {
-      liveForm.addEventListener('submit', (e) => e.preventDefault());
-    }
+    if (reportRows.length > 0 && liveSearchInput) {
+      liveSearchInput.addEventListener('input', () => {
+        const q = liveSearchInput.value.trim().toLowerCase();
+        let visible = 0;
+        let sum = 0;
 
-    if (liveInput && reportRows.length > 0) {
-      const baseExportUrl = new URL(exportCsvLink.href, window.location.href);
-
-      const applyFilter = () => {
-        const q = liveInput.value.trim().toLowerCase();
-        let visibleNo = 0;
-        let visibleTotal = 0;
-
-        reportRows.forEach((row) => {
-          const text = row.textContent.toLowerCase();
-          const match = q === '' || text.includes(q);
+        reportRows.forEach((row, idx) => {
+          const match = q === '' || row.textContent.toLowerCase().includes(q);
           row.style.display = match ? '' : 'none';
           if (match) {
-            visibleNo += 1;
+            visible += 1;
             const noCell = row.querySelector('.row-no');
-            if (noCell) noCell.textContent = visibleNo;
-            visibleTotal += Number(row.dataset.total || 0);
+            if (noCell) noCell.textContent = String(visible);
+            sum += Number(row.dataset.total || 0);
+          } else {
+            const noCell = row.querySelector('.row-no');
+            if (noCell) noCell.textContent = String(idx + 1);
           }
         });
 
-        if (totalCell) totalCell.textContent = 'Rp ' + Math.round(visibleTotal).toLocaleString('id-ID');
-        if (totalRow) totalRow.style.display = visibleNo > 0 ? '' : 'none';
-        if (liveEmptyRow) liveEmptyRow.style.display = visibleNo === 0 ? '' : 'none';
+        if (totalCell) totalCell.textContent = 'Rp ' + Math.round(sum).toLocaleString('id-ID');
+        if (totalRow) totalRow.style.display = visible === 0 ? 'none' : '';
+        if (liveEmptyRow) liveEmptyRow.style.display = visible === 0 ? '' : 'none';
 
-        baseExportUrl.searchParams.set('q', liveInput.value.trim());
-        exportCsvLink.href = baseExportUrl.toString();
-      };
-
-      liveInput.addEventListener('input', applyFilter);
+        if (exportCsvLink) {
+          const url = new URL(exportCsvLink.href, window.location.origin);
+          if (liveSearchInput.value.trim() !== '') {
+            url.searchParams.set('q', liveSearchInput.value.trim());
+          } else {
+            url.searchParams.delete('q');
+          }
+          exportCsvLink.href = url.toString();
+        }
+      });
     }
   </script>
 </body>

@@ -2,13 +2,41 @@
 session_start();
 require_once __DIR__ . '/config/db.php';
 
-if (!isset($_SESSION['user'])) {
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Cache-Control: post-check=0, pre-check=0', false);
+header('Pragma: no-cache');
+header('Expires: Sat, 26 Jul 1997 05:00:00 GMT');
+
+$redirectLogin = static function (): void {
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $params = session_get_cookie_params();
+        setcookie(
+            session_name(),
+            '',
+            time() - 42000,
+            $params['path'],
+            $params['domain'],
+            $params['secure'],
+            $params['httponly']
+        );
+    }
+    session_destroy();
+    header('Location: index.php');
+    exit;
+};
+
+if (!isset($_SESSION['user']) || !is_array($_SESSION['user'])) {
     header('Location: index.php');
     exit;
 }
 
 $currentUser = $_SESSION['user'];
 $idLogin = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
+if ($idLogin <= 0) {
+    $redirectLogin();
+}
+
 $namaRaw = (string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna');
 $roleRaw = (string) ($currentUser['role'] ?? 'Role');
 $fotoProfilRaw = (string) ($currentUser['foto_profil'] ?? '');
@@ -22,28 +50,30 @@ try {
     $hasFotoProfilCol = false;
 }
 
-if ($idLogin > 0) {
-    try {
-        $sqlLogin = $hasFotoProfilCol
-            ? 'SELECT nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
-            : 'SELECT nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
-        $stmtLogin = $pdo->prepare($sqlLogin);
-        $stmtLogin->execute(['id' => $idLogin]);
-        if ($dbLogin = $stmtLogin->fetch()) {
-            $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
-            $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
-            if ($hasFotoProfilCol) {
-                $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
-                if ($fotoProfilRaw !== '') {
-                    $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
-                } else {
-                    unset($_SESSION['user']['foto_profil']);
-                }
-            }
-        }
-    } catch (Throwable $e) {
-        // Fallback ke data session bila query gagal
+try {
+    $sqlLogin = $hasFotoProfilCol
+        ? 'SELECT id_user, nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
+        : 'SELECT id_user, nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
+    $stmtLogin = $pdo->prepare($sqlLogin);
+    $stmtLogin->execute(['id' => $idLogin]);
+    $dbLogin = $stmtLogin->fetch();
+
+    if (!$dbLogin) {
+        $redirectLogin();
     }
+
+    $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
+    $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
+    if ($hasFotoProfilCol) {
+        $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
+        if ($fotoProfilRaw !== '') {
+            $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
+        } else {
+            unset($_SESSION['user']['foto_profil']);
+        }
+    }
+} catch (Throwable $e) {
+    $redirectLogin();
 }
 
 $namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
@@ -339,11 +369,20 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
       color: #000000;
     }
 
-    .user-profile {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
+.user-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: inherit;
+  padding: 4px 8px;
+  border-radius: 12px;
+  transition: background-color 0.15s ease;
+}
+
+.user-profile:hover {
+  background-color: #f1f5f9;
+}
 
     .avatar {
       width: 42px;
@@ -777,21 +816,19 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
   <main class="main-content">
     <header class="header">
       <h1>Data User</h1>
-      <div class="user-profile">
-        <div class="avatar">
-          <?php if ($fotoProfilSrc !== ''): ?>
-            <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
-          <?php else: ?>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/>
-            </svg>
-          <?php endif; ?>
-        </div>
-        <div class="user-info">
-          <span class="name"><?= $namaUser ?></span>
-          <span class="role-badge"><?= $roleUser ?></span>
-        </div>
-      </div>
+<a href="settings.php?tab=akun" class="user-profile" title="Buka Profil Akun">
+  <div class="avatar" aria-hidden="true">
+    <?php if ($fotoProfilSrc !== ''): ?>
+      <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+    <?php else: ?>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+    <?php endif; ?>
+  </div>
+  <div class="user-info">
+    <span class="name"><?= $namaUser ?></span>
+    <span class="role-badge"><?= $roleUser ?></span>
+  </div>
+</a>
     </header>
 
     <?php if ($flash !== ''): ?>
@@ -1009,81 +1046,74 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
         <button type="button" class="modal-close" data-close-modal="modalHapusUser" aria-label="Tutup">&times;</button>
       </div>
 
-      <p class="modal-desc" id="hapusDesc">Yakin ingin menghapus user ini?</p>
+      <p class="modal-desc">
+        Yakin ingin menghapus user <strong id="hapusNamaLabel">-</strong> (<span id="hapusUsernameLabel">-</span>)?
+      </p>
 
-      <form method="POST" action="data_user.php">
+      <form method="POST" action="data_user.php" class="modal-form">
         <input type="hidden" name="action_type" value="delete_user">
-        <input type="hidden" name="id_user" id="hapus_id_user" value="0">
+        <input type="hidden" name="id_user" id="hapus_id_user">
 
         <div class="modal-actions">
           <button type="button" class="btn-cancel" data-close-modal="modalHapusUser">Batal</button>
-          <button type="submit" class="btn-danger">Ya, Hapus</button>
+          <button type="submit" class="btn-danger">Hapus</button>
         </div>
       </form>
     </div>
   </div>
 
   <script>
-    const modals = document.querySelectorAll('.modal-backdrop');
+    const modalTambah = document.getElementById('modalTambahUser');
+    const modalEdit = document.getElementById('modalEditUser');
+    const modalHapus = document.getElementById('modalHapusUser');
 
-    function openModalById(id, focusSelector = null) {
-      const target = document.getElementById(id);
-      if (!target) return;
-      target.classList.add('is-open');
-      if (focusSelector) {
-        const el = target.querySelector(focusSelector);
-        if (el) el.focus();
-      }
+    function openModal(el) {
+      if (el) el.classList.add('is-open');
     }
 
-    function closeModalById(id) {
-      const target = document.getElementById(id);
-      if (!target) return;
-      target.classList.remove('is-open');
+    function closeModal(el) {
+      if (el) el.classList.remove('is-open');
     }
 
-    const openAddBtn = document.getElementById('openTambahUser');
-    if (openAddBtn) {
-      openAddBtn.addEventListener('click', () => openModalById('modalTambahUser', '#add_nama_user'));
-    }
-
-    document.querySelectorAll('.btn-edit-user').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.getElementById('edit_id_user').value = btn.dataset.id || '0';
-        document.getElementById('edit_nama_user').value = btn.dataset.nama || '';
-        document.getElementById('edit_username').value = btn.dataset.username || '';
-        document.getElementById('edit_password').value = '';
-        document.getElementById('edit_role').value = btn.dataset.role || 'kasir';
-        openModalById('modalEditUser', '#edit_nama_user');
-      });
-    });
-
-    document.querySelectorAll('.btn-delete-user').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.id || '0';
-        const nama = btn.dataset.nama || '';
-        const username = btn.dataset.username || '';
-        document.getElementById('hapus_id_user').value = id;
-        document.getElementById('hapusDesc').textContent =
-          `Yakin ingin menghapus user "${nama}" (${username})?`;
-        openModalById('modalHapusUser');
-      });
-    });
+    document.getElementById('openTambahUser')?.addEventListener('click', () => openModal(modalTambah));
 
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
-      btn.addEventListener('click', () => closeModalById(btn.dataset.closeModal));
+      btn.addEventListener('click', () => {
+        const target = document.getElementById(btn.getAttribute('data-close-modal'));
+        closeModal(target);
+      });
     });
 
-    modals.forEach((modal) => {
-      modal.addEventListener('click', (e) => {
-        if (e.target === modal) modal.classList.remove('is-open');
+    [modalTambah, modalEdit, modalHapus].forEach((backdrop) => {
+      backdrop?.addEventListener('click', (e) => {
+        if (e.target === backdrop) closeModal(backdrop);
       });
     });
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        modals.forEach((modal) => modal.classList.remove('is-open'));
+        [modalTambah, modalEdit, modalHapus].forEach(closeModal);
       }
+    });
+
+    document.querySelectorAll('.btn-edit-user').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById('edit_id_user').value = btn.dataset.id || '';
+        document.getElementById('edit_nama_user').value = btn.dataset.nama || '';
+        document.getElementById('edit_username').value = btn.dataset.username || '';
+        document.getElementById('edit_password').value = '';
+        document.getElementById('edit_role').value = btn.dataset.role || 'kasir';
+        openModal(modalEdit);
+      });
+    });
+
+    document.querySelectorAll('.btn-delete-user').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById('hapus_id_user').value = btn.dataset.id || '';
+        document.getElementById('hapusNamaLabel').textContent = btn.dataset.nama || '-';
+        document.getElementById('hapusUsernameLabel').textContent = btn.dataset.username || '-';
+        openModal(modalHapus);
+      });
     });
   </script>
 </body>

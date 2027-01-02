@@ -2,13 +2,40 @@
 session_start();
 require_once __DIR__ . '/config/db.php';
 
-if (!isset($_SESSION['user'])) {
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+header('Cache-Control: post-check=0, pre-check=0', false);
+header('Pragma: no-cache');
+header('Expires: Sat, 26 Jul 1997 05:00:00 GMT');
+
+$redirectLogin = static function (): void {
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $params = session_get_cookie_params();
+        setcookie(
+            session_name(),
+            '',
+            time() - 42000,
+            $params['path'],
+            $params['domain'],
+            $params['secure'],
+            $params['httponly']
+        );
+    }
+    session_destroy();
+    header('Location: index.php');
+    exit;
+};
+
+if (!isset($_SESSION['user']) || !is_array($_SESSION['user'])) {
     header('Location: index.php');
     exit;
 }
 
 $currentUser = $_SESSION['user'];
 $idUser = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
+if ($idUser <= 0) {
+    $redirectLogin();
+}
 
 $namaRaw = (string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna');
 $roleRaw = (string) ($currentUser['role'] ?? 'Role');
@@ -23,28 +50,30 @@ try {
     $hasFotoProfilCol = false;
 }
 
-if ($idUser > 0) {
-    try {
-        $sqlUser = $hasFotoProfilCol
-            ? 'SELECT nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
-            : 'SELECT nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
-        $stmtUser = $pdo->prepare($sqlUser);
-        $stmtUser->execute(['id' => $idUser]);
-        if ($dbUser = $stmtUser->fetch()) {
-            $namaRaw = (string) ($dbUser['nama_user'] ?? $namaRaw);
-            $roleRaw = (string) ($dbUser['role'] ?? $roleRaw);
-            if ($hasFotoProfilCol) {
-                $fotoProfilRaw = (string) ($dbUser['foto_profil'] ?? '');
-                if ($fotoProfilRaw !== '') {
-                    $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
-                } else {
-                    unset($_SESSION['user']['foto_profil']);
-                }
-            }
-        }
-    } catch (Throwable $e) {
-        // Fallback ke data session bila query gagal
+try {
+    $sqlUser = $hasFotoProfilCol
+        ? 'SELECT id_user, nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
+        : 'SELECT id_user, nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
+    $stmtUser = $pdo->prepare($sqlUser);
+    $stmtUser->execute(['id' => $idUser]);
+    $dbUser = $stmtUser->fetch();
+
+    if (!$dbUser) {
+        $redirectLogin();
     }
+
+    $namaRaw = (string) ($dbUser['nama_user'] ?? $namaRaw);
+    $roleRaw = (string) ($dbUser['role'] ?? $roleRaw);
+    if ($hasFotoProfilCol) {
+        $fotoProfilRaw = (string) ($dbUser['foto_profil'] ?? '');
+        if ($fotoProfilRaw !== '') {
+            $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
+        } else {
+            unset($_SESSION['user']['foto_profil']);
+        }
+    }
+} catch (Throwable $e) {
+    $redirectLogin();
 }
 
 $namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
@@ -323,11 +352,21 @@ $formatJt = static function (float $val): string {
       color: #000000;
     }
 
-    .user-profile {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
+
+.user-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: inherit;
+  padding: 4px 8px;
+  border-radius: 12px;
+  transition: background-color 0.15s ease;
+}
+
+.user-profile:hover {
+  background-color: #f1f5f9;
+}
 
     .avatar {
       width: 42px; height: 42px; background-color: #d9d9d9; border-radius: 50%;
@@ -645,19 +684,19 @@ $formatJt = static function (float $val): string {
   <main class="main-content">
     <header class="header">
       <h1>Dashboard</h1>
-   <div class="user-profile">
-        <div class="avatar" aria-hidden="true">
-          <?php if ($fotoProfilSrc !== ''): ?>
-            <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
-          <?php else: ?>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
-          <?php endif; ?>
-        </div>
-        <div class="user-info">
-          <span class="name"><?= $namaUser ?></span>
-          <span class="role-badge"><?= $roleUser ?></span>
-        </div>
-      </div>
+<a href="settings.php?tab=akun" class="user-profile" title="Buka Profil Akun">
+  <div class="avatar" aria-hidden="true">
+    <?php if ($fotoProfilSrc !== ''): ?>
+      <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+    <?php else: ?>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+    <?php endif; ?>
+  </div>
+  <div class="user-info">
+    <span class="name"><?= $namaUser ?></span>
+    <span class="role-badge"><?= $roleUser ?></span>
+  </div>
+</a>
     </header>
 
     <form class="date-filter" method="GET" action="dashboard.php" id="dashboardFilterForm">
@@ -738,7 +777,7 @@ $formatJt = static function (float $val): string {
               <?php
                 $gy = $plotTop + ($k * ($plotH / 4)) + 4;
                 $yVal = $yMax * (1 - ($k / 4));
-                $yLbl = $yVal <= 0 ? '0' : (number_format($yVal / 1000000, ($yVal % 1000000 === 0 ? 0 : 1), ',', '.') . ' jt');
+                $yLbl = $yVal <= 0 ? '0' : (number_format($yVal / 1000000, (fmod($yVal, 1000000.0) == 0.0 ? 0 : 1), ',', '.') . ' jt');
               ?>
               <text x="45" y="<?= $gy ?>"><?= $yLbl ?></text>
             <?php endfor; ?>
