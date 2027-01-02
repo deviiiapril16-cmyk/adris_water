@@ -8,8 +8,48 @@ if (!isset($_SESSION['user'])) {
 }
 
 $currentUser = $_SESSION['user'];
-$namaUser = htmlspecialchars((string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna'), ENT_QUOTES, 'UTF-8');
-$roleUser = htmlspecialchars((string) ($currentUser['role'] ?? 'Role'), ENT_QUOTES, 'UTF-8');
+$idUser = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
+
+$namaRaw = (string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna');
+$roleRaw = (string) ($currentUser['role'] ?? 'Role');
+$fotoProfilRaw = (string) ($currentUser['foto_profil'] ?? '');
+
+// Deteksi kolom foto_profil di tabel `user` agar sinkron dengan settings.php
+$hasFotoProfilCol = false;
+try {
+    $colsStmt = $pdo->query('SHOW COLUMNS FROM `user` LIKE \'foto_profil\'');
+    $hasFotoProfilCol = (bool) $colsStmt->fetch();
+} catch (Throwable $e) {
+    $hasFotoProfilCol = false;
+}
+
+if ($idUser > 0) {
+    try {
+        $sqlUser = $hasFotoProfilCol
+            ? 'SELECT nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
+            : 'SELECT nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
+        $stmtUser = $pdo->prepare($sqlUser);
+        $stmtUser->execute(['id' => $idUser]);
+        if ($dbUser = $stmtUser->fetch()) {
+            $namaRaw = (string) ($dbUser['nama_user'] ?? $namaRaw);
+            $roleRaw = (string) ($dbUser['role'] ?? $roleRaw);
+            if ($hasFotoProfilCol) {
+                $fotoProfilRaw = (string) ($dbUser['foto_profil'] ?? '');
+                if ($fotoProfilRaw !== '') {
+                    $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
+                } else {
+                    unset($_SESSION['user']['foto_profil']);
+                }
+            }
+        }
+    } catch (Throwable $e) {
+        // Fallback ke data session bila query gagal
+    }
+}
+
+$namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
+$roleUser = htmlspecialchars($roleRaw, ENT_QUOTES, 'UTF-8');
+$fotoProfilSrc = trim($fotoProfilRaw);
 
 // Ambil daftar tanggal transaksi terbaru untuk referensi
 $tglRows = $pdo->query(
@@ -290,14 +330,13 @@ $formatJt = static function (float $val): string {
     }
 
     .avatar {
-      width: 38px;
-      height: 38px;
-      border: 1px solid #333333;
-      border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      color: #000000;
+      width: 42px; height: 42px; background-color: #d9d9d9; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center; color: #000000;
+      overflow: hidden; flex-shrink: 0; border: none; box-shadow: none;
+    }
+    .avatar img {
+      width: 100%; height: 100%; object-fit: cover; display: block;
+      border: none; box-shadow: none;
     }
 
     .user-info {
@@ -589,7 +628,7 @@ $formatJt = static function (float $val): string {
       <li class="nav-item"><a href="data_user.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v3h20v-3c0-3.33-6.67-5-10-5z"/></svg>Data User</a></li>
       <li class="nav-item"><a href="data_pelanggan.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>Data Pelanggan</a></li>
       <li class="nav-item"><a href="data_produk.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L4 6.5v11L12 22l8-4.5v-11L12 2zm0 2.3L17.6 7.5 12 10.7 6.4 7.5 12 4.3zM6 9.3l5 2.8v6.2l-5-2.8V9.3zm12 6.2l-5 2.8v-6.2l5-2.8v6.2z"/></svg>Data Produk</a></li>
-      <li class="nav-item"><a href="data_transaksi.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/></svg>Data Transaksi</a></li>
+      <li class="nav-item"><a href="transaksi.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/></svg>Transaksi</a></li>
       <li class="nav-item"><a href="laporan.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h2v8H3v-8zm4-4h2v12H7V9zm4-4h2v16h-2V5zm5.5 7A4.5 4.5 0 1 0 21 16.5H16.5V12zm1.5-1.5V15h4.5a4.5 4.5 0 0 0-4.5-4.5z"/></svg>Laporan</a></li>
     </ul>
 
@@ -606,8 +645,14 @@ $formatJt = static function (float $val): string {
   <main class="main-content">
     <header class="header">
       <h1>Dashboard</h1>
-      <div class="user-profile">
-        <div class="avatar"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg></div>
+   <div class="user-profile">
+        <div class="avatar" aria-hidden="true">
+          <?php if ($fotoProfilSrc !== ''): ?>
+            <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+          <?php else: ?>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+          <?php endif; ?>
+        </div>
         <div class="user-info">
           <span class="name"><?= $namaUser ?></span>
           <span class="role-badge"><?= $roleUser ?></span>

@@ -8,10 +8,47 @@ if (!isset($_SESSION['user'])) {
 }
 
 $currentUser = $_SESSION['user'];
+$idLogin = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
 $namaRaw = (string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna');
 $roleRaw = (string) ($currentUser['role'] ?? 'Role');
+$fotoProfilRaw = (string) ($currentUser['foto_profil'] ?? '');
+
+// Deteksi kolom foto_profil di tabel `user` agar sinkron dengan settings.php
+$hasFotoProfilCol = false;
+try {
+    $colsStmt = $pdo->query('SHOW COLUMNS FROM `user` LIKE \'foto_profil\'');
+    $hasFotoProfilCol = (bool) $colsStmt->fetch();
+} catch (Throwable $e) {
+    $hasFotoProfilCol = false;
+}
+
+if ($idLogin > 0) {
+    try {
+        $sqlLogin = $hasFotoProfilCol
+            ? 'SELECT nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
+            : 'SELECT nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
+        $stmtLogin = $pdo->prepare($sqlLogin);
+        $stmtLogin->execute(['id' => $idLogin]);
+        if ($dbLogin = $stmtLogin->fetch()) {
+            $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
+            $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
+            if ($hasFotoProfilCol) {
+                $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
+                if ($fotoProfilRaw !== '') {
+                    $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
+                } else {
+                    unset($_SESSION['user']['foto_profil']);
+                }
+            }
+        }
+    } catch (Throwable $e) {
+        // Fallback ke data session bila query gagal
+    }
+}
+
 $namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
 $roleUser = htmlspecialchars($roleRaw, ENT_QUOTES, 'UTF-8');
+$fotoProfilSrc = trim($fotoProfilRaw);
 
 $addModalError = '';
 $editModalError = '';
@@ -285,6 +322,15 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
       align-items: center;
       justify-content: center;
       color: #000000;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
     }
 
     .user-info {
@@ -681,11 +727,11 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
         </a>
       </li>
       <li class="nav-item">
-        <a href="data_transaksi.php">
+        <a href="transaksi.php">
           <svg viewBox="0 0 24 24" fill="currentColor">
             <path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/>
           </svg>
-          Data Transaksi
+          Transaksi
         </a>
       </li>
       <li class="nav-item">
@@ -727,9 +773,13 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
       <h1>Data Pelanggan</h1>
       <div class="user-profile">
         <div class="avatar">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/>
-          </svg>
+          <?php if ($fotoProfilSrc !== ''): ?>
+            <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+          <?php else: ?>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/>
+            </svg>
+          <?php endif; ?>
         </div>
         <div class="user-info">
           <span class="name"><?= $namaUser ?></span>
@@ -1032,49 +1082,39 @@ unset($_SESSION['flash'], $_SESSION['flash_type']);
     // ================= LIVE SEARCH (TANPA ENTER) =================
     const searchForm = document.getElementById('searchPelangganForm');
     const searchInput = searchForm ? searchForm.querySelector('input[name="q"]') : null;
-    const tableBody = document.querySelector('table.data-table tbody');
+    const tableBody = document.querySelector('.data-table tbody');
 
-    if (searchForm && searchInput && tableBody) {
-      const dataRows = Array.from(tableBody.querySelectorAll('tr')).filter(
-        (row) => !row.querySelector('.empty-row')
+    if (searchForm) {
+      searchForm.addEventListener('submit', (e) => e.preventDefault());
+    }
+
+    if (searchInput && tableBody) {
+      const rows = Array.from(tableBody.querySelectorAll('tr')).filter(
+        (tr) => !tr.querySelector('.empty-row')
       );
 
-      let noMatchRow = tableBody.querySelector('.js-no-match-row');
-      if (!noMatchRow) {
-        noMatchRow = document.createElement('tr');
-        noMatchRow.className = 'js-no-match-row';
-        noMatchRow.style.display = 'none';
-        noMatchRow.innerHTML = '<td colspan="5" class="empty-row">Pelanggan tidak ditemukan.</td>';
-        tableBody.appendChild(noMatchRow);
-      }
-
-      function filterPelanggan() {
-        const keyword = searchInput.value.toLowerCase().trim();
+      searchInput.addEventListener('input', () => {
+        const q = searchInput.value.trim().toLowerCase();
         let visibleCount = 0;
 
-        dataRows.forEach((row) => {
-          const namaText = (row.children[1]?.textContent || '').toLowerCase();
-          const hpText = (row.children[2]?.textContent || '').toLowerCase();
-          const alamatText = (row.children[3]?.textContent || '').toLowerCase();
-          const isMatch =
-            keyword === '' ||
-            namaText.includes(keyword) ||
-            hpText.includes(keyword) ||
-            alamatText.includes(keyword);
-
-          row.style.display = isMatch ? '' : 'none';
-          if (isMatch) visibleCount++;
+        rows.forEach((tr) => {
+          const match = tr.textContent.toLowerCase().includes(q);
+          tr.style.display = match ? '' : 'none';
+          if (match) visibleCount++;
         });
 
-        noMatchRow.style.display = dataRows.length > 0 && visibleCount === 0 ? '' : 'none';
-      }
-
-      searchForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        filterPelanggan();
+        let noMatchRow = tableBody.querySelector('.no-match-row');
+        if (visibleCount === 0 && rows.length > 0) {
+          if (!noMatchRow) {
+            noMatchRow = document.createElement('tr');
+            noMatchRow.className = 'no-match-row';
+            noMatchRow.innerHTML = '<td colspan="5" class="empty-row">Pelanggan tidak ditemukan.</td>';
+            tableBody.appendChild(noMatchRow);
+          }
+        } else if (noMatchRow) {
+          noMatchRow.remove();
+        }
       });
-
-      searchInput.addEventListener('input', filterPelanggan);
     }
   </script>
 </body>

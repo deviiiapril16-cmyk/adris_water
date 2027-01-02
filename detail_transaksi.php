@@ -8,13 +8,74 @@ if (!isset($_SESSION['user'])) {
 }
 
 $currentUser = $_SESSION['user'];
-$namaUser = htmlspecialchars((string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna'), ENT_QUOTES, 'UTF-8');
-$roleRaw = strtolower((string) ($currentUser['role'] ?? 'role'));
-$roleUser = htmlspecialchars((string) ($currentUser['role'] ?? 'Role'), ENT_QUOTES, 'UTF-8');
-$isAdmin = ($roleRaw === 'admin');
+$idLogin = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
+$namaRaw = (string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna');
+$roleRaw = (string) ($currentUser['role'] ?? 'Role');
+$fotoProfilRaw = (string) ($currentUser['foto_profil'] ?? '');
+
+// Deteksi kolom foto_profil di tabel `user` agar sinkron dengan settings.php
+$hasFotoProfilCol = false;
+try {
+    $colsStmt = $pdo->query('SHOW COLUMNS FROM `user` LIKE \'foto_profil\'');
+    $hasFotoProfilCol = (bool) $colsStmt->fetch();
+} catch (Throwable $e) {
+    $hasFotoProfilCol = false;
+}
+
+if ($idLogin > 0) {
+    try {
+        $sqlLogin = $hasFotoProfilCol
+            ? 'SELECT nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
+            : 'SELECT nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
+        $stmtLogin = $pdo->prepare($sqlLogin);
+        $stmtLogin->execute(['id' => $idLogin]);
+        if ($dbLogin = $stmtLogin->fetch()) {
+            $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
+            $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
+            if ($hasFotoProfilCol) {
+                $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
+                if ($fotoProfilRaw !== '') {
+                    $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
+                } else {
+                    unset($_SESSION['user']['foto_profil']);
+                }
+            }
+        }
+    } catch (Throwable $e) {
+        // Fallback ke data session bila query gagal
+    }
+}
+
+$namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
+$roleLower = strtolower($roleRaw);
+$roleUser = htmlspecialchars($roleRaw, ENT_QUOTES, 'UTF-8');
+$fotoProfilSrc = trim($fotoProfilRaw);
+$isAdmin = ($roleLower === 'admin');
 
 $idTrx = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
 $search = trim((string) ($_GET['q'] ?? ''));
+
+$tglAwalRaw = trim((string) ($_GET['tgl_awal'] ?? ''));
+$tglAkhirRaw = trim((string) ($_GET['tgl_akhir'] ?? ''));
+$tglAwal = preg_match('/^\d{4}-\d{2}-\d{2}$/', $tglAwalRaw) ? $tglAwalRaw : '';
+$tglAkhir = preg_match('/^\d{4}-\d{2}-\d{2}$/', $tglAkhirRaw) ? $tglAkhirRaw : '';
+if ($tglAwal !== '' && $tglAkhir !== '' && $tglAwal > $tglAkhir) {
+    [$tglAwal, $tglAkhir] = [$tglAkhir, $tglAwal];
+}
+
+$buildListUrl = static function (string $q, string $awal, string $akhir): string {
+    $params = [];
+    if ($awal !== '') {
+        $params['tgl_awal'] = $awal;
+    }
+    if ($akhir !== '') {
+        $params['tgl_akhir'] = $akhir;
+    }
+    if ($q !== '') {
+        $params['q'] = $q;
+    }
+    return 'detail_transaksi.php' . (!empty($params) ? ('?' . http_build_query($params)) : '');
+};
 
 $flashOk = '';
 $flashErr = '';
@@ -28,13 +89,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'hapus
     $idDetailHapus = filter_input(INPUT_POST, 'id_detail', FILTER_VALIDATE_INT);
     $redirectId = filter_input(INPUT_POST, 'redirect_id', FILTER_VALIDATE_INT);
     $redirectQ = trim((string) ($_POST['redirect_q'] ?? ''));
+    $redirectAwalRaw = trim((string) ($_POST['redirect_tgl_awal'] ?? ''));
+    $redirectAkhirRaw = trim((string) ($_POST['redirect_tgl_akhir'] ?? ''));
+    $redirectAwal = preg_match('/^\d{4}-\d{2}-\d{2}$/', $redirectAwalRaw) ? $redirectAwalRaw : '';
+    $redirectAkhir = preg_match('/^\d{4}-\d{2}-\d{2}$/', $redirectAkhirRaw) ? $redirectAkhirRaw : '';
 
-    $targetUrl = 'detail_transaksi.php';
-    if ($redirectId && $redirectId > 0) {
-        $targetUrl .= '?id=' . $redirectId;
-    } elseif ($redirectQ !== '') {
-        $targetUrl .= '?q=' . urlencode($redirectQ);
-    }
+    $targetUrl = ($redirectId && $redirectId > 0)
+        ? ('detail_transaksi.php?id=' . $redirectId)
+        : $buildListUrl($redirectQ, $redirectAwal, $redirectAkhir);
 
     if (!$isAdmin) {
         $_SESSION['flash_err'] = 'Hanya admin yang boleh menghapus detail transaksi.';
@@ -94,8 +156,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'hapus
         if ($sisaItem === 0) {
             $stmtDelTrx = $pdo->prepare('DELETE FROM `transaksi` WHERE id_transaksi = :tid');
             $stmtDelTrx->execute(['tid' => $trxId]);
-            $redirectId = null;
-            $targetUrl = $redirectQ !== '' ? ('detail_transaksi.php?q=' . urlencode($redirectQ)) : 'detail_transaksi.php';
+            $targetUrl = $buildListUrl($redirectQ, $redirectAwal, $redirectAkhir);
             $_SESSION['flash'] = 'Item terakhir dihapus. Stok dikembalikan dan transaksi #' . $trxId . ' ikut dihapus.';
         } else {
             $stmtUpdTrx = $pdo->prepare(
@@ -127,6 +188,8 @@ $pelangganExpr = "CASE
     THEN 'Pelanggan Umum'
     ELSE p.nama_pelanggan
 END";
+
+$waktuExpr = 'COALESCE(t.tanggal, d.created_at)';
 
 $trx = null;
 $details = [];
@@ -172,6 +235,7 @@ if ($idTrx && $idTrx > 0) {
             d.harga,
             d.subtotal,
             d.created_at,
+            {$waktuExpr} AS waktu_transaksi,
             pr.nama_produk,
             {$pelangganExpr} AS nama_pelanggan
          FROM `detail_transaksi` d
@@ -211,6 +275,7 @@ if ($idTrx && $idTrx > 0) {
             d.harga,
             d.subtotal,
             d.created_at,
+            {$waktuExpr} AS waktu_transaksi,
             pr.nama_produk,
             {$pelangganExpr} AS nama_pelanggan
          FROM `detail_transaksi` d
@@ -218,19 +283,35 @@ if ($idTrx && $idTrx > 0) {
          LEFT JOIN `pelanggan` p ON p.id_pelanggan = t.id_pelanggan
          LEFT JOIN `produk` pr ON pr.id_produk = d.id_produk";
 
-    if ($search !== '') {
-        $stmt = $pdo->prepare(
-            $baseSelect .
-            " WHERE CAST(d.id_detail AS CHAR) LIKE :q
-                OR CAST(d.id_transaksi AS CHAR) LIKE :q
-                OR pr.nama_produk LIKE :q
-                OR ({$pelangganExpr}) LIKE :q
-              ORDER BY d.id_detail DESC"
-        );
-        $stmt->execute(['q' => '%' . $search . '%']);
-    } else {
-        $stmt = $pdo->query($baseSelect . ' ORDER BY d.id_detail DESC');
+    $where = [];
+    $params = [];
+
+    if ($tglAwal !== '' && $tglAkhir !== '') {
+        $where[] = "DATE({$waktuExpr}) BETWEEN :tgl_awal AND :tgl_akhir";
+        $params['tgl_awal'] = $tglAwal;
+        $params['tgl_akhir'] = $tglAkhir;
+    } elseif ($tglAwal !== '') {
+        $where[] = "DATE({$waktuExpr}) >= :tgl_awal";
+        $params['tgl_awal'] = $tglAwal;
+    } elseif ($tglAkhir !== '') {
+        $where[] = "DATE({$waktuExpr}) <= :tgl_akhir";
+        $params['tgl_akhir'] = $tglAkhir;
     }
+
+    if ($search !== '') {
+        $where[] = "(CAST(d.id_detail AS CHAR) LIKE :q
+            OR CAST(d.id_transaksi AS CHAR) LIKE :q
+            OR pr.nama_produk LIKE :q
+            OR ({$pelangganExpr}) LIKE :q)";
+        $params['q'] = '%' . $search . '%';
+    }
+
+    $sqlList = $baseSelect
+        . (!empty($where) ? (' WHERE ' . implode(' AND ', $where)) : '')
+        . ' ORDER BY d.id_detail DESC';
+
+    $stmt = $pdo->prepare($sqlList);
+    $stmt->execute($params);
     $details = $stmt->fetchAll();
 
     foreach ($details as &$d) {
@@ -242,6 +323,8 @@ if ($idTrx && $idTrx > 0) {
     }
     unset($d);
 }
+
+$hasActiveFilter = ($search !== '' || $tglAwal !== '' || $tglAkhir !== '');
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -281,6 +364,11 @@ if ($idTrx && $idTrx > 0) {
     .avatar {
       width: 42px; height: 42px; background-color: #d9d9d9; border-radius: 50%;
       display: flex; align-items: center; justify-content: center; color: #000000;
+      overflow: hidden; flex-shrink: 0; border: none; box-shadow: none;
+    }
+    .avatar img {
+      width: 100%; height: 100%; object-fit: cover; display: block;
+      border: none; box-shadow: none;
     }
     .user-info { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
     .user-info .name { font-size: 13px; font-weight: 500; color: #111111; }
@@ -311,10 +399,22 @@ if ($idTrx && $idTrx > 0) {
       padding: 9px 18px; font-size: 13px; font-weight: 600; cursor: pointer;
     }
 
+    .filter-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .date-range-box {
+      display: inline-flex; align-items: center; gap: 6px;
+      border: 1px solid #334155; border-radius: 10px; padding: 6px 10px; background: #ffffff;
+    }
+    .date-range-box input[type="date"] {
+      border: none; font-size: 12.5px; color: #111111; background: transparent; outline: none;
+    }
+    .btn-filter {
+      background: #0f172a; color: #ffffff; border: none; border-radius: 10px;
+      padding: 9px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
     .search-box { position: relative; display: flex; align-items: center; gap: 8px; }
     .search-box svg { position: absolute; left: 14px; color: #334155; pointer-events: none; }
     .search-box input {
-      width: 260px; padding: 10px 14px 10px 40px; border: 1px solid #334155;
+      width: 240px; padding: 9.5px 14px 9.5px 40px; border: 1px solid #334155;
       border-radius: 10px; font-size: 13.5px; outline: none; background: #ffffff;
     }
     .btn-reset {
@@ -365,7 +465,7 @@ if ($idTrx && $idTrx > 0) {
       .sidebar { width: 100%; min-height: auto; padding: 16px; }
       .nav-item a { border-radius: 8px; }
       .main-content { padding: 20px; }
-      .search-box, .search-box input { width: 100%; }
+      .filter-form, .search-box, .search-box input { width: 100%; }
     }
   </style>
 </head>
@@ -381,7 +481,7 @@ if ($idTrx && $idTrx > 0) {
       <li class="nav-item"><a href="data_user.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v3h20v-3c0-3.33-6.67-5-10-5z"/></svg>Data User</a></li>
       <li class="nav-item"><a href="data_pelanggan.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>Data Pelanggan</a></li>
       <li class="nav-item"><a href="data_produk.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L4 6.5v11L12 22l8-4.5v-11L12 2zm0 2.3L17.6 7.5 12 10.7 6.4 7.5 12 4.3zM6 9.3l5 2.8v6.2l-5-2.8V9.3zm12 6.2l-5 2.8v-6.2l5-2.8v6.2z"/></svg>Data Produk</a></li>
-      <li class="nav-item active"><a href="data_transaksi.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/></svg>Data Transaksi</a></li>
+      <li class="nav-item active"><a href="transaksi.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/></svg>Transaksi</a></li>
       <li class="nav-item"><a href="laporan.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h2v8H3v-8zm4-4h2v12H7V9zm4-4h2v16h-2V5zm5.5 7A4.5 4.5 0 1 0 21 16.5H16.5V12zm1.5-1.5V15h4.5a4.5 4.5 0 0 0-4.5-4.5z"/></svg>Laporan</a></li>
     </ul>
     <div class="sidebar-bottom">
@@ -398,7 +498,11 @@ if ($idTrx && $idTrx > 0) {
       <h1><?= $trx ? 'Detail Transaksi #' . (int) $trx['id_transaksi'] : 'Detail Transaksi' ?></h1>
       <div class="user-profile">
         <div class="avatar" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+          <?php if ($fotoProfilSrc !== ''): ?>
+            <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+          <?php else: ?>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+          <?php endif; ?>
         </div>
         <div class="user-info">
           <span class="name"><?= $namaUser ?></span>
@@ -412,21 +516,29 @@ if ($idTrx && $idTrx > 0) {
 
     <div class="toolbar">
       <div class="toolbar-left">
-        <a href="<?= $trx ? 'riwayat_transaksi.php' : 'data_transaksi.php' ?>" class="btn-back" title="Kembali" aria-label="Kembali">
+        <a href="transaksi.php" class="btn-back" title="Kembali" aria-label="Kembali">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"/></svg>
         </a>
         <?php if (!$trx): ?>
-          <a href="riwayat_transaksi.php" class="btn-outline">Transaksi</a>
+          <a href="transaksi.php" class="btn-outline">Transaksi</a>
         <?php else: ?>
           <button type="button" class="btn-print" onclick="window.print();">Cetak Rincian</button>
         <?php endif; ?>
       </div>
 
       <?php if (!$trx): ?>
-        <form class="search-box" id="searchForm" action="detail_transaksi.php" method="GET">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input type="search" id="searchInput" name="q" value="<?= htmlspecialchars($search, ENT_QUOTES, 'UTF-8') ?>" placeholder="Cari detail / pelanggan / produk..." aria-label="Cari detail transaksi">
-          <?php if ($search !== ''): ?><a href="detail_transaksi.php" class="btn-reset">Reset</a><?php endif; ?>
+        <form class="filter-form" id="searchForm" action="detail_transaksi.php" method="GET">
+          <div class="date-range-box" title="Filter rentang tanggal transaksi">
+            <input type="date" id="tglAwalInput" name="tgl_awal" value="<?= htmlspecialchars($tglAwal, ENT_QUOTES, 'UTF-8') ?>" aria-label="Tanggal awal">
+            <span>-</span>
+            <input type="date" id="tglAkhirInput" name="tgl_akhir" value="<?= htmlspecialchars($tglAkhir, ENT_QUOTES, 'UTF-8') ?>" aria-label="Tanggal akhir">
+          </div>
+          <div class="search-box">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="searchInput" name="q" value="<?= htmlspecialchars($search, ENT_QUOTES, 'UTF-8') ?>" placeholder="Cari detail / pelanggan / produk..." aria-label="Cari detail transaksi">
+          </div>
+          <button type="submit" class="btn-filter">Filter</button>
+          <?php if ($hasActiveFilter): ?><a href="detail_transaksi.php" class="btn-reset">Reset</a><?php endif; ?>
         </form>
       <?php endif; ?>
     </div>
@@ -470,12 +582,16 @@ if ($idTrx && $idTrx > 0) {
           <?php if (empty($details)): ?>
             <tr class="empty-data-row">
               <td colspan="<?= ($trx ? 4 : 7) + ($isAdmin ? 1 : 0) ?>" class="empty-row">
-                <?= $search !== '' ? 'Detail transaksi tidak ditemukan.' : 'Belum ada data detail transaksi.' ?>
+                <?= $hasActiveFilter ? 'Detail transaksi tidak ditemukan pada filter ini.' : 'Belum ada data detail transaksi.' ?>
               </td>
             </tr>
           <?php else: ?>
             <?php foreach ($details as $d): ?>
-              <tr class="detail-row" data-subtotal="<?= (float) $d['subtotal_hitung'] ?>">
+              <?php
+                $waktuRaw = (string) ($d['waktu_transaksi'] ?? '');
+                $tglYmdRow = $waktuRaw !== '' ? date('Y-m-d', strtotime($waktuRaw)) : '';
+              ?>
+              <tr class="detail-row" data-subtotal="<?= (float) $d['subtotal_hitung'] ?>" data-date="<?= htmlspecialchars($tglYmdRow, ENT_QUOTES, 'UTF-8') ?>">
                 <?php if (!$trx): ?>
                   <td class="nowrap"><?= (int) $d['id_detail'] ?></td>
                   <td class="nowrap"><a href="detail_transaksi.php?id=<?= (int) $d['id_transaksi'] ?>" style="color:#1d4ed8;font-weight:600;text-decoration:none;">#<?= (int) $d['id_transaksi'] ?></a></td>
@@ -485,7 +601,7 @@ if ($idTrx && $idTrx > 0) {
                 <td class="nowrap"><?= (int) $d['jumlah'] ?></td>
                 <td class="nowrap">Rp <?= number_format((float) $d['harga'], 0, ',', '.') ?></td>
                 <?php if (!$trx): ?>
-                  <td class="nowrap"><?= !empty($d['created_at']) ? htmlspecialchars(date('d/m/Y H:i', strtotime((string) $d['created_at'])), ENT_QUOTES, 'UTF-8') : '-' ?></td>
+                  <td class="nowrap"><?= $waktuRaw !== '' ? htmlspecialchars(date('d/m/Y H:i', strtotime($waktuRaw)), ENT_QUOTES, 'UTF-8') : '-' ?></td>
                 <?php endif; ?>
                 <td class="num">Rp <?= number_format((float) $d['subtotal_hitung'], 0, ',', '.') ?></td>
                 <?php if ($isAdmin): ?>
@@ -495,6 +611,8 @@ if ($idTrx && $idTrx > 0) {
                       <input type="hidden" name="id_detail" value="<?= (int) $d['id_detail'] ?>">
                       <?php if ($trx): ?><input type="hidden" name="redirect_id" value="<?= (int) $trx['id_transaksi'] ?>"><?php endif; ?>
                       <?php if ($search !== ''): ?><input type="hidden" name="redirect_q" value="<?= htmlspecialchars($search, ENT_QUOTES, 'UTF-8') ?>"><?php endif; ?>
+                      <?php if ($tglAwal !== ''): ?><input type="hidden" name="redirect_tgl_awal" value="<?= htmlspecialchars($tglAwal, ENT_QUOTES, 'UTF-8') ?>"><?php endif; ?>
+                      <?php if ($tglAkhir !== ''): ?><input type="hidden" name="redirect_tgl_akhir" value="<?= htmlspecialchars($tglAkhir, ENT_QUOTES, 'UTF-8') ?>"><?php endif; ?>
                       <button type="submit" class="btn-del">Hapus</button>
                     </form>
                   </td>
@@ -507,6 +625,9 @@ if ($idTrx && $idTrx > 0) {
               <?php if ($isAdmin): ?><td class="col-aksi"></td><?php endif; ?>
             </tr>
           <?php endif; ?>
+          <tr id="liveEmptyRow" style="display:none;">
+            <td colspan="<?= ($trx ? 4 : 7) + ($isAdmin ? 1 : 0) ?>" class="empty-row">Detail transaksi tidak ditemukan pada filter ini.</td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -514,18 +635,29 @@ if ($idTrx && $idTrx > 0) {
 
   <script>
     const searchInput = document.getElementById('searchInput');
+    const tglAwalInput = document.getElementById('tglAwalInput');
+    const tglAkhirInput = document.getElementById('tglAkhirInput');
     const detailRows = Array.from(document.querySelectorAll('.detail-row'));
     const totalCell = document.getElementById('totalCell');
     const totalRow = document.getElementById('totalRow');
+    const liveEmptyRow = document.getElementById('liveEmptyRow');
 
-    if (searchInput && detailRows.length > 0) {
+    if (detailRows.length > 0) {
       const applyLiveFilter = () => {
-        const q = searchInput.value.trim().toLowerCase();
+        const q = (searchInput ? searchInput.value : '').trim().toLowerCase();
+        const awal = tglAwalInput ? tglAwalInput.value : '';
+        const akhir = tglAkhirInput ? tglAkhirInput.value : '';
+
         let visibleCount = 0;
         let visibleTotal = 0;
 
         detailRows.forEach((row) => {
-          const match = row.textContent.toLowerCase().includes(q);
+          const textMatch = q === '' || row.textContent.toLowerCase().includes(q);
+          const rowDate = row.dataset.date || '';
+          const awalMatch = awal === '' || (rowDate !== '' && rowDate >= awal);
+          const akhirMatch = akhir === '' || (rowDate !== '' && rowDate <= akhir);
+          const match = textMatch && awalMatch && akhirMatch;
+
           row.style.display = match ? '' : 'none';
           if (match) {
             visibleCount += 1;
@@ -535,9 +667,12 @@ if ($idTrx && $idTrx > 0) {
 
         if (totalCell) totalCell.textContent = 'Rp ' + Math.round(visibleTotal).toLocaleString('id-ID');
         if (totalRow) totalRow.style.display = visibleCount > 0 ? '' : 'none';
+        if (liveEmptyRow) liveEmptyRow.style.display = visibleCount === 0 ? '' : 'none';
       };
 
-      searchInput.addEventListener('input', applyLiveFilter);
+      if (searchInput) searchInput.addEventListener('input', applyLiveFilter);
+      if (tglAwalInput) tglAwalInput.addEventListener('change', applyLiveFilter);
+      if (tglAkhirInput) tglAkhirInput.addEventListener('change', applyLiveFilter);
     }
   </script>
 </body>

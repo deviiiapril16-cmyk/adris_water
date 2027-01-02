@@ -8,8 +8,47 @@ if (!isset($_SESSION['user'])) {
 }
 
 $currentUser = $_SESSION['user'];
-$namaUser = htmlspecialchars((string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna'), ENT_QUOTES, 'UTF-8');
-$roleUser = htmlspecialchars((string) ($currentUser['role'] ?? 'Role'), ENT_QUOTES, 'UTF-8');
+$idLogin = (int) ($currentUser['id_user'] ?? $currentUser['id'] ?? 0);
+$namaRaw = (string) ($currentUser['nama_user'] ?? $currentUser['nama'] ?? 'Nama pengguna');
+$roleRaw = (string) ($currentUser['role'] ?? 'Role');
+$fotoProfilRaw = (string) ($currentUser['foto_profil'] ?? '');
+
+// Deteksi kolom foto_profil di tabel `user` agar sinkron dengan settings.php
+$hasFotoProfilCol = false;
+try {
+    $colsStmt = $pdo->query('SHOW COLUMNS FROM `user` LIKE \'foto_profil\'');
+    $hasFotoProfilCol = (bool) $colsStmt->fetch();
+} catch (Throwable $e) {
+    $hasFotoProfilCol = false;
+}
+
+if ($idLogin > 0) {
+    try {
+        $sqlLogin = $hasFotoProfilCol
+            ? 'SELECT nama_user, role, foto_profil FROM `user` WHERE id_user = :id LIMIT 1'
+            : 'SELECT nama_user, role FROM `user` WHERE id_user = :id LIMIT 1';
+        $stmtLogin = $pdo->prepare($sqlLogin);
+        $stmtLogin->execute(['id' => $idLogin]);
+        if ($dbLogin = $stmtLogin->fetch()) {
+            $namaRaw = (string) ($dbLogin['nama_user'] ?? $namaRaw);
+            $roleRaw = (string) ($dbLogin['role'] ?? $roleRaw);
+            if ($hasFotoProfilCol) {
+                $fotoProfilRaw = (string) ($dbLogin['foto_profil'] ?? '');
+                if ($fotoProfilRaw !== '') {
+                    $_SESSION['user']['foto_profil'] = $fotoProfilRaw;
+                } else {
+                    unset($_SESSION['user']['foto_profil']);
+                }
+            }
+        }
+    } catch (Throwable $e) {
+        // Fallback ke data session bila query gagal
+    }
+}
+
+$namaUser = htmlspecialchars($namaRaw, ENT_QUOTES, 'UTF-8');
+$roleUser = htmlspecialchars($roleRaw, ENT_QUOTES, 'UTF-8');
+$fotoProfilSrc = trim($fotoProfilRaw);
 
 if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
@@ -291,7 +330,9 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
     .avatar {
       width: 42px; height: 42px; background-color: #d9d9d9; border-radius: 50%;
       display: flex; align-items: center; justify-content: center; color: #000000;
+      overflow: hidden; flex-shrink: 0;
     }
+    .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .user-info { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
     .user-info .name { font-size: 13px; font-weight: 500; color: #111111; }
     .user-info .role-badge {
@@ -440,7 +481,7 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
       <li class="nav-item"><a href="data_user.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v3h20v-3c0-3.33-6.67-5-10-5z"/></svg>Data User</a></li>
       <li class="nav-item"><a href="data_pelanggan.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>Data Pelanggan</a></li>
       <li class="nav-item"><a href="data_produk.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L4 6.5v11L12 22l8-4.5v-11L12 2zm0 2.3L17.6 7.5 12 10.7 6.4 7.5 12 4.3zM6 9.3l5 2.8v6.2l-5-2.8V9.3zm12 6.2l-5 2.8v-6.2l5-2.8v6.2z"/></svg>Data Produk</a></li>
-      <li class="nav-item"><a href="data_transaksi.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/></svg>Data Transaksi</a></li>
+      <li class="nav-item"><a href="transaksi.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 9h2V6h3V4h-3V1h-2v3H8v2h3v3zm-4 9c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zm-9.83-3.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.86-7.01L19.42 4h-.01l-1.1 2-2.76 5H8.53l-.13-.27L6.16 6l-.95-2-.94-2H1v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.13 0-.25-.11-.25-.25z"/></svg>Transaksi</a></li>
       <li class="nav-item active"><a href="laporan.php"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h2v8H3v-8zm4-4h2v12H7V9zm4-4h2v16h-2V5zm5.5 7A4.5 4.5 0 1 0 21 16.5H16.5V12zm1.5-1.5V15h4.5a4.5 4.5 0 0 0-4.5-4.5z"/></svg>Laporan</a></li>
     </ul>
     <div class="sidebar-bottom">
@@ -460,7 +501,13 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
         <div class="print-brand-sub">Adris Water</div>
       </div>
       <div class="user-profile">
-        <div class="avatar"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg></div>
+        <div class="avatar" aria-hidden="true">
+          <?php if ($fotoProfilSrc !== ''): ?>
+            <img src="<?= htmlspecialchars($fotoProfilSrc, ENT_QUOTES, 'UTF-8') ?>" alt="Foto <?= $namaUser ?>" onerror="this.remove();">
+          <?php else: ?>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v2h20v-2c0-3.33-6.67-5-10-5z"/></svg>
+          <?php endif; ?>
+        </div>
         <div class="user-info">
           <span class="name"><?= $namaUser ?></span>
           <span class="role-badge"><?= $roleUser ?></span>
@@ -621,7 +668,7 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
 
         <div class="form-group">
           <label for="editTotal">Total (Rp)</label>
-          <input type="number" id="editTotal" name="total" min="0" step="1" required>
+          <input type="number" id="editTotal" name="total" min="0" step="100" required>
         </div>
 
         <div class="modal-actions">
@@ -640,12 +687,12 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
     const editPelanggan = document.getElementById('editPelanggan');
     const editTotal = document.getElementById('editTotal');
 
-    function openEditModal(id, tanggal, idPelanggan, total) {
-      editIdLabel.textContent = String(id);
-      editIdInput.value = String(id);
-      editTanggal.value = tanggal;
-      editPelanggan.value = idPelanggan;
-      editTotal.value = String(Math.round(Number(total || 0)));
+    function openEditModal(id, tglYmd, idPlg, total) {
+      editIdLabel.textContent = id;
+      editIdInput.value = id;
+      editTanggal.value = tglYmd;
+      editPelanggan.value = idPlg || '';
+      editTotal.value = Math.round(Number(total) || 0);
       editModal.classList.add('open');
       editModal.setAttribute('aria-hidden', 'false');
     }
@@ -655,58 +702,55 @@ $rangeLabel = date('d/m/Y', strtotime($tglAwal)) . ' - ' . date('d/m/Y', strtoti
       editModal.setAttribute('aria-hidden', 'true');
     }
 
-    editModal?.addEventListener('click', (e) => {
+    editModal.addEventListener('click', (e) => {
       if (e.target === editModal) closeEditModal();
     });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && editModal.classList.contains('open')) closeEditModal();
+    });
 
-    const liveSearchInput = document.getElementById('liveSearchInput');
-    const liveSearchForm = document.getElementById('liveSearchForm');
+    // Live search + update nomor urut, total, dan link ekspor CSV
+    const liveInput = document.getElementById('liveSearchInput');
+    const liveForm = document.getElementById('liveSearchForm');
+    const exportCsvLink = document.getElementById('exportCsvLink');
     const reportRows = Array.from(document.querySelectorAll('.report-row'));
-    const totalKeseluruhanCell = document.getElementById('totalKeseluruhanCell');
+    const totalCell = document.getElementById('totalKeseluruhanCell');
     const totalRow = document.getElementById('totalRow');
     const liveEmptyRow = document.getElementById('liveEmptyRow');
-    const exportCsvLink = document.getElementById('exportCsvLink');
 
-    if (liveSearchForm) {
-      liveSearchForm.addEventListener('submit', (e) => e.preventDefault());
+    if (liveForm) {
+      liveForm.addEventListener('submit', (e) => e.preventDefault());
     }
 
-    if (liveSearchInput && reportRows.length > 0) {
-      const applyLiveFilter = () => {
-        const q = liveSearchInput.value.trim().toLowerCase();
-        let visibleCount = 0;
+    if (liveInput && reportRows.length > 0) {
+      const baseExportUrl = new URL(exportCsvLink.href, window.location.href);
+
+      const applyFilter = () => {
+        const q = liveInput.value.trim().toLowerCase();
+        let visibleNo = 0;
         let visibleTotal = 0;
 
         reportRows.forEach((row) => {
-          const cells = row.querySelectorAll('td');
-          const tanggalText = (cells[1]?.textContent || '').toLowerCase();
-          const idText = (cells[2]?.textContent || '').toLowerCase();
-          const plgText = (cells[3]?.textContent || '').toLowerCase();
-          const match = q === '' || tanggalText.includes(q) || idText.includes(q) || plgText.includes(q);
-
+          const text = row.textContent.toLowerCase();
+          const match = q === '' || text.includes(q);
           row.style.display = match ? '' : 'none';
           if (match) {
-            visibleCount += 1;
+            visibleNo += 1;
             const noCell = row.querySelector('.row-no');
-            if (noCell) noCell.textContent = String(visibleCount);
+            if (noCell) noCell.textContent = visibleNo;
             visibleTotal += Number(row.dataset.total || 0);
           }
         });
 
-        if (totalKeseluruhanCell) {
-          totalKeseluruhanCell.textContent = 'Rp ' + Math.round(visibleTotal).toLocaleString('id-ID');
-        }
-        if (totalRow) totalRow.style.display = visibleCount > 0 ? '' : 'none';
-        if (liveEmptyRow) liveEmptyRow.style.display = visibleCount === 0 ? '' : 'none';
+        if (totalCell) totalCell.textContent = 'Rp ' + Math.round(visibleTotal).toLocaleString('id-ID');
+        if (totalRow) totalRow.style.display = visibleNo > 0 ? '' : 'none';
+        if (liveEmptyRow) liveEmptyRow.style.display = visibleNo === 0 ? '' : 'none';
 
-        if (exportCsvLink) {
-          const url = new URL(exportCsvLink.href);
-          url.searchParams.set('q', liveSearchInput.value.trim());
-          exportCsvLink.href = url.toString();
-        }
+        baseExportUrl.searchParams.set('q', liveInput.value.trim());
+        exportCsvLink.href = baseExportUrl.toString();
       };
 
-      liveSearchInput.addEventListener('input', applyLiveFilter);
+      liveInput.addEventListener('input', applyFilter);
     }
   </script>
 </body>
